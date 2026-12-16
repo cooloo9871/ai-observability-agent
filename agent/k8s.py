@@ -43,7 +43,7 @@ def slim(obj):
                 return v
             return {k: walk(x, k) for k, x in v.items()
                     if k not in ("managedFields", "annotations", "uid", "resourceVersion", "selfLink",
-                                 "tolerations", "volumeMounts", "imageID", "containerID")}
+                                 "tolerations", "imageID", "containerID", "terminationMessagePath", "terminationMessagePolicy")}
         if isinstance(v, list):
             if key == "env":
                 return [e.get("name", "") + ("=***" if "value" in e else " (來自參照)") for e in v]

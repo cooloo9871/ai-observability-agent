@@ -7,7 +7,7 @@ RANK = {"critical": 2}
 _DEPLOY_POD = re.compile(r"^(.+)-[bcdfghjklmnpqrstvwxz2456789]{5,10}-[a-z0-9]{5}$")
 _STS_POD = re.compile(r"^(.+)-\d+$")
 _DS_POD = re.compile(r"^(.+)-[bcdfghjklmnpqrstvwxz2456789]{5}$")
-_NAME_LABELS = ("deployment", "statefulset", "daemonset", "job_name", "persistentvolumeclaim", "service")
+_NAME_LABELS = ("deployment", "statefulset", "daemonset", "job_name", "persistentvolumeclaim", "service", "horizontalpodautoscaler")
 
 
 def workload_of(pod):

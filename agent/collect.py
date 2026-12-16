@@ -39,6 +39,8 @@ def target_of(labels):
             return "workload", {**v, "workload": v[k], "workload_kind": k}
     if v.get("job_name"):
         return "workload", {**v, "workload": v["job_name"], "workload_kind": "job"}
+    if v.get("horizontalpodautoscaler"):
+        return "hpa", v
     if v.get("pod") and labels.get("alert_target") != "node":
         return "pod", v
     if v.get("node") or labels.get("alert_target") == "node":
@@ -95,7 +97,10 @@ def _pods_text(pods):
 def _workload_text(kind, ns, name):
     obj = k8s.fetch(kind, ns, name)
     sel = k8s.selector_text(obj["spec"].get("selector", {}).get("matchLabels"))
+    tpl = obj["spec"].get("template", {}).get("spec", {})
     text = f"{kind}/{name} status={k8s.dump(obj.get('status', {}), 1500)} replicas={obj['spec'].get('replicas')}"
+    if tpl:
+        text += "\nPod template=" + k8s.dump(tpl, 4000)
     if sel:
         text += "\n" + _pods_text(k8s.fetch("pod", ns, selector=sel))
         if kind == "deployment":
@@ -151,6 +156,14 @@ def k8s_sections(kind, v):
     elif kind == "pvc":
         _try(out, "PVC 狀態", lambda: k8s.dump(k8s.fetch("persistentvolumeclaim", ns, v["persistentvolumeclaim"]), 3000))
         _try(out, "K8s Events", lambda: "\n".join(k8s.events(ns, [v["persistentvolumeclaim"]])) or "（無事件）")
+    elif kind == "hpa":
+        def hpa():
+            h = k8s.fetch("horizontalpodautoscaler", ns, v["horizontalpodautoscaler"])
+            ref = h["spec"]["scaleTargetRef"]
+            text = k8s.dump({"spec": h["spec"], "status": h.get("status", {})}, 3000)
+            return text + "\n" + _workload_text(ref["kind"].lower(), ns, ref["name"])
+        _try(out, "HPA 與目標工作負載", hpa)
+        _try(out, "K8s Events", lambda: "\n".join(k8s.events(ns, [v["horizontalpodautoscaler"]])) or "（無事件）")
     elif kind == "service":
         def service():
             svc = k8s.fetch("service", ns, v["service"])

@@ -16,6 +16,19 @@ def is_read_only(cmd):
     return all(READ_ONLY.match(p) and not re.search(r"[;&`>]|\$\(|\|\s*(xargs|sh|bash|kubectl)", p) for p in parts)
 
 
+# 信件中固定使用英文的名詞，不論 LLM 怎麼寫都會統一
+TERMS = {"容器": "container", "節點": "Node", "映像檔": "image", "命名空間": "namespace", "名稱空間": "namespace"}
+
+
+def unify_terms(text):
+    for zh, en in TERMS.items():
+        text = re.sub(rf"{en}\s*[（(]\s*{zh}\s*[）)]|{zh}\s*[（(]\s*{en}\s*[）)]", en, text, flags=re.I)
+        text = re.sub(rf"(?<=[^\W_])[ \t]*{zh}", " " + en, text)      # 前後接文字時補空白
+        text = re.sub(rf"{zh}", en, text)
+        text = re.sub(rf"{en}(?=[\u4e00-\u9fff])", en + " ", text)
+    return text
+
+
 def _list(v):
     return v if isinstance(v, list) else [v] if v else []
 
@@ -27,6 +40,8 @@ def _solution(result):
         out.append(f"{i}. {x.get('step', '')}")
         cmd = str(x.get("command") or "").strip()
         if cmd:
+            if x.get("check"):
+                out.append(f"# 注意：這個指令沒有通過自動檢查（{x['check'][:150]}）")
             if not is_read_only(cmd):
                 out.append("# 會變更環境，執行前請確認")
             out.append(cmd + "\n")   # 不縮排，多行指令才能直接複製執行
@@ -45,8 +60,8 @@ def render(title, context, result, sections):
     else:
         blocks = [("AI 分析失敗", "以下是系統查到的原始資料，請人工判斷。"), ("觸發的告警", context)]
         blocks += [(t, x[:2500]) for t, x in sections]
-    blocks = [(mask(t), mask(x)) for t, x in blocks if x]
-    title = mask(title)
+    blocks = [(t, unify_terms(mask(x))) for t, x in blocks if x]
+    title = unify_terms(mask(title))
     text = title + "\n\n" + "\n\n".join(f"【{t}】\n{x}" for t, x in blocks)
     rows = ""
     for t, x in blocks:

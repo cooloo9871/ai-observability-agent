@@ -9,6 +9,7 @@ configMapGenerator:
     files:
       - config/queries.toml
       - config/knowledge.md
+      - config/runbook.md
   - name: ai-agent-settings
     envs:
       - config/settings.env

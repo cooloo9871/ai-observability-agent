@@ -14,6 +14,7 @@ VMAlert ─▶ Alertmanager ─▶ ai-agent ◀── 每小時巡檢
 
 - **通用**：程式和規則都不寫死服務名稱，新服務部署後自動納入監控。
 - **唯讀**：RBAC 只有 `get`、`list`，不含 Secret 與 ConfigMap，不會修改叢集。
+- **指令檢查**：寄信前以 K8s OpenAPI 驗證 AI 給的 patch 指令，並確認目標存在；有錯會退回給 AI 修正，仍有問題則在信中註明。
 - **遮罩**：密碼、token、私鑰、email 在送給 LLM 和寄信前會先遮罩（以樣式比對，無法保證涵蓋所有格式）。
 - **一個問題一封信**：同一根本原因引發的多個告警會合併；AI 判斷不需處理的一般告警只留紀錄，不寄信。
 - **可降級**：LLM 失敗時改寄查到的原始資料；agent 停止運作時，Alertmanager 會直接寄信通知。
@@ -26,9 +27,10 @@ VMAlert ─▶ Alertmanager ─▶ ai-agent ◀── 每小時巡檢
 | `agent/` | 程式 |
 | `config/queries.toml` | 各類對象的查詢範本與巡檢項目 |
 | `config/knowledge.md` | 給 AI 的環境說明，例如已知的正常現象 |
+| `config/runbook.md` | 給 AI 的修復通則，可依團隊習慣增修 |
 | `deploy/` | RBAC、Deployment、Service、NetworkPolicy |
 | `alerting/` | 通用告警規則、log 統計規則、Alertmanager 路由 |
-| `tests/` | 單元測試與故障測試服務 |
+| `tests/` | 單元測試、故障測試服務、`e2e/` 故障情境測試 |
 | `scripts/check_queries.py` | 對實際環境驗證所有查詢 |
 
 ## Image
@@ -38,8 +40,8 @@ VMAlert ─▶ Alertmanager ─▶ ai-agent ◀── 每小時巡檢
 發佈新版：
 
 ```bash
-git tag v0.1.2 && git push origin v0.1.2
-# 完成後把 deploy/deployment.yaml 的 image 版號改成 0.1.2，再執行 kubectl apply -k .
+git tag v0.1.3 && git push origin v0.1.3
+# 完成後把 deploy/deployment.yaml 的 image 版號改成 0.1.3，再執行 kubectl apply -k .
 ```
 
 ## 部署
@@ -74,6 +76,18 @@ kubectl apply -f tests/faulty-apps.yaml     # 四種故障，約 5 分鐘內會�
 kubectl delete -f tests/faulty-apps.yaml
 ```
 
+### 故障情境測試
+
+`tests/e2e` 會在測試叢集製造 49 種故障（啟動、設定、健康檢查、資源、排程、儲存、權限、網路、Job、發版等），用真正觸發的告警讓 AI 分析，再於隔離的 Pod 中執行它給的指令，確認服務是否恢復。**請勿在正式環境執行。**
+
+```bash
+python3 tests/e2e/run.py up       # 等約 13 分鐘讓告警觸發
+python3 tests/e2e/run.py eval     # 需要 ai-agent-eval Deployment（與 ai-agent 相同，但 command 改為 sleep infinity）
+python3 tests/e2e/run.py fix
+python3 tests/e2e/run.py report
+python3 tests/e2e/run.py down
+```
+
 ## 調整
 
 | 想做的事 | 修改 |
@@ -82,6 +96,7 @@ kubectl delete -f tests/faulty-apps.yaml
 | 更換巡檢頻率，或關閉巡檢 | `PATROL_INTERVAL`（秒，0 為關閉） |
 | 支援新的指標或 log 查詢 | `config/queries.toml` |
 | 告訴 AI 某些現象是正常的 | `config/knowledge.md` |
+| 讓 AI 採用團隊的修復做法 | `config/runbook.md` |
 
 以上都是設定，不需要重新建置 image，改完執行 `kubectl apply -k .`，Pod 會自動更新。
 

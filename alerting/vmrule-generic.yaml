@@ -43,6 +43,27 @@ spec:
           annotations:
             summary: "Pod 超過 10 分鐘無法執行"
             description: "{{ $labels.namespace }}/{{ $labels.pod }} 持續處於 Pending"
+        # Pod 被驅逐後會換新的 Pod 名稱，所以彙總到工作負載
+        - alert: PodEvicted
+          expr: |
+            count by (namespace, deployment) (
+              label_replace(
+                (max by (namespace, pod) (kube_pod_status_reason{reason="Evicted"}) == 1)
+                and on (namespace, pod) (time() - max by (namespace, pod) (kube_pod_created) < 1800),
+                "deployment", "$1", "pod", "(.+)-[a-z0-9]{5,10}-[a-z0-9]{5}")
+            ) > 0
+          labels: { severity: warning }
+          annotations:
+            summary: "Pod 被驅逐"
+            description: "{{ $labels.namespace }}/{{ $labels.deployment }} 在 30 分鐘內有 {{ $value }} 個 Pod 被驅逐"
+        - alert: PodStuckTerminating
+          expr: |
+            time() - max by (namespace, pod) (kube_pod_deletion_timestamp) > 600
+          for: 1m
+          labels: { severity: warning }
+          annotations:
+            summary: "Pod 刪除超過 10 分鐘仍未完成"
+            description: "{{ $labels.namespace }}/{{ $labels.pod }} 卡在 Terminating"
     - name: generic.workload
       interval: 30s
       rules:
@@ -70,6 +91,15 @@ spec:
           annotations:
             summary: "DaemonSet 有節點未就緒"
             description: "{{ $labels.namespace }}/{{ $labels.daemonset }} 超過 10 分鐘未在所有節點就緒"
+        - alert: HPANotWorking
+          expr: |
+            max by (namespace, horizontalpodautoscaler) (kube_horizontalpodautoscaler_status_condition{condition="ScalingActive", status="false"}) == 1
+            and on (namespace, horizontalpodautoscaler) (max by (namespace, horizontalpodautoscaler) (kube_horizontalpodautoscaler_status_current_replicas) > 0)
+          for: 10m
+          labels: { severity: warning }
+          annotations:
+            summary: "HPA 無法運作"
+            description: "{{ $labels.namespace }}/{{ $labels.horizontalpodautoscaler }} 超過 10 分鐘無法自動擴縮"
         - alert: JobFailed
           expr: |
             max by (namespace, job_name) (kube_job_status_failed) > 0

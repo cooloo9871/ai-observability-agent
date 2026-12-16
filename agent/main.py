@@ -1,4 +1,5 @@
 """進入點：接收 Alertmanager webhook、定時巡檢、依序分析並寄信。"""
+import fnmatch
 import json
 import logging
 import threading
@@ -48,6 +49,11 @@ class Batcher:
 batches = Batcher(settings.BATCH_SECONDS)
 
 
+def excluded(labels):
+    """EXCLUDE_NAMESPACES 支援萬用字元，例如 test-*。"""
+    return any(fnmatch.fnmatchcase(labels.get("namespace") or "", p) for p in settings.EXCLUDE_NAMESPACES)
+
+
 def accept(payload):
     """接收 webhook，略過已處理過的事件，回傳排入的告警數。"""
     n = 0
@@ -56,7 +62,7 @@ def accept(payload):
         if a.get("status") != "firing":
             continue
         stats["alerts_received"] += 1
-        if lb.get("namespace") in settings.EXCLUDE_NAMESPACES or known.known(lb):
+        if excluded(lb) or known.known(lb):
             stats["alerts_skipped"] += 1
             continue
         batches.add({**a, "labels": lb})
@@ -65,11 +71,14 @@ def accept(payload):
 
 
 def knowledge():
-    try:
-        with open(settings.KNOWLEDGE_FILE) as f:
-            return f.read()
-    except OSError:
-        return ""
+    out = []
+    for path in (settings.KNOWLEDGE_FILE, settings.RUNBOOK_FILE):
+        try:
+            with open(path) as f:
+                out.append(f.read())
+        except OSError:
+            pass
+    return "\n".join(out)
 
 
 def describe(alerts):
@@ -102,7 +111,7 @@ def report(fallback_title, level, context, task, sections):
             log.info("不需處理，不寄信 title=%r", mask(title))
             return True, result
     text, page = notify.render(title, context, result, sections)
-    subject = mask(f"[{level}] {title}" if result else f"[{level}｜AI 分析失敗] {title}")
+    subject = notify.unify_terms(mask(f"[{level}] {title}" if result else f"[{level}｜AI 分析失敗] {title}"))
     for attempt in range(3):
         try:
             notify.send(subject, text, page)
@@ -132,10 +141,8 @@ def samples(alerts, limit=4):
     return out[:limit]
 
 
-def handle(alerts):
-    alerts = [a for a in alerts if not known.known(a["labels"])]   # 等待期間可能已被其他事件涵蓋
-    if not alerts:
-        return
+def prepare(alerts):
+    """收集資料，回傳 (告警說明, 給 LLM 的任務, 基本資料)。"""
     queries, sections = collect.load_queries(), []
     for a in samples(alerts):
         kind, part = collect.collect(a, queries)
@@ -143,11 +150,18 @@ def handle(alerts):
         sections += [(f"{tag} {t}".strip(), x) for t, x in part]
         log.info("收集資料 alert=%s kind=%s target=%s sections=%d", a["labels"].get("alertname"), kind, tag, len(part))
     context = describe(alerts)
+    task = (f"現在時間（UTC）：{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}\n請分析以下告警：\n{context}")
+    return context, task, sections
+
+
+def handle(alerts):
+    alerts = [a for a in alerts if not known.known(a["labels"])]   # 等待期間可能已被其他事件涵蓋
+    if not alerts:
+        return
+    context, task, sections = prepare(alerts)
     level = "嚴重" if any(a["labels"].get("severity") == "critical" for a in alerts) else "警告"
     first = alerts[0]["labels"]
-    done, result = report(f"{first.get('alertname')} {where(first)}".strip(), level, context,
-                          f"現在時間（UTC）：{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}\n"
-                          f"請分析以下告警：\n{context}", sections)
+    done, result = report(f"{first.get('alertname')} {where(first)}".strip(), level, context, task, sections)
     if done:
         known.record([a["labels"] for a in alerts], related(result))
 
@@ -189,7 +203,7 @@ def patrol():
             stats["patrol_failed"] += 1
             continue
         for labels, value in rows:
-            if labels.get("namespace") in settings.EXCLUDE_NAMESPACES or covered(labels, alerts):
+            if excluded(labels) or covered(labels, alerts):
                 continue
             if not known.known(labels) and not patrol_known.known(labels):
                 found.append((c["title"], labels, value))

@@ -39,4 +39,5 @@ EXCLUDE_NAMESPACES = {x.strip() for x in os.environ.get("EXCLUDE_NAMESPACES", ""
 
 QUERIES_FILE = os.environ.get("QUERIES_FILE", "/config/queries.toml")
 KNOWLEDGE_FILE = os.environ.get("KNOWLEDGE_FILE", "/config/knowledge.md")
+RUNBOOK_FILE = os.environ.get("RUNBOOK_FILE", "/config/runbook.md")
 PORT = _int("PORT", 8080)

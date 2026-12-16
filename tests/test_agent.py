@@ -9,6 +9,7 @@ sys.path.insert(0, os.path.join(ROOT, "agent"))
 os.environ["QUERIES_FILE"] = os.path.join(ROOT, "config", "queries.toml")
 
 import analyze  # noqa: E402
+import check  # noqa: E402
 import clients  # noqa: E402
 import collect  # noqa: E402
 import k8s  # noqa: E402
@@ -119,7 +120,53 @@ class AnalyzeTest(unittest.TestCase):
              mock.patch.object(clients, "k8s_get", return_value={"items": []}):
             with self.assertRaises(clients.QueryError):
                 analyze.analyze("t", [])
-        self.assertEqual(chat.call_count, analyze.settings.MAX_TOOL_ROUNDS + 2)
+        self.assertEqual(chat.call_count, analyze.settings.MAX_TOOL_ROUNDS + 3)
+
+
+class CheckTest(unittest.TestCase):
+    R = "#/components/schemas/"
+    DEFS = {"Svc": {"x-kubernetes-group-version-kind": [{"group": "", "kind": "Service", "version": "v1"}],
+                    "properties": {"spec": {"allOf": [{"$ref": R + "Spec"}]}}},
+            "Spec": {"type": "object", "properties": {"ports": {"type": "array", "items": {"$ref": R + "Port"}},
+                                                      "selector": {"type": "object", "additionalProperties": {"type": "string"}}}},
+            "Port": {"type": "object", "properties": {"port": {"type": "integer"}, "targetPort": {"format": "int-or-string", "oneOf": []}}}}
+    OBJ = {"spec": {"ports": [{"port": 80, "targetPort": 8080}], "selector": {"app": "x"}}}
+
+    def run_check(self, cmd):
+        def get(path, params=None):
+            if path.startswith("/openapi"):
+                return {"components": {"schemas": self.DEFS}}
+            if path.endswith("/gone"):
+                raise clients.QueryError("HTTP 404: not found")
+            return self.OBJ
+        check._schemas.clear()
+        with mock.patch.object(clients, "k8s_get", side_effect=get):
+            return check.check(cmd)
+
+    def test_patch(self):
+        j = "kubectl -n a patch svc b --type=json -p '[%s]'"
+        self.assertIsNone(self.run_check(j % '{"op":"replace","path":"/spec/ports/0/targetPort","value":80}'))
+        self.assertIn("數字", self.run_check(j % '{"op":"replace","path":"/spec/ports/0/targetPort","value":"80"}'))
+        self.assertIn("沒有 runAs", self.run_check(j % '{"op":"add","path":"/spec/runAs","value":1}'))
+        self.assertIn("不存在", self.run_check(j % '{"op":"replace","path":"/spec/ports/3/port","value":1}'))
+        self.assertIsNone(self.run_check("""kubectl patch service b -n a -p '{"spec":{"selector":{"app":"y"}}}'"""))
+        self.assertIn("integer", self.run_check("""kubectl patch service b -n a -p '{"spec":{"ports":[{"port":"80"}]}}'"""))
+
+    def test_target(self):
+        self.assertIn("不存在", self.run_check("kubectl -n a rollout restart deploy/gone"))
+        self.assertIn("namespace", self.run_check("kubectl scale deploy/x --replicas=1"))
+        self.assertIn("不支援 pvc", self.run_check("kubectl -n a create pvc x --storage-class=y"))
+        self.assertIn("沒有 defaultMode", self.run_check("""kubectl -n a patch configmap x --type=merge -p '{"defaultMode":493}'"""))
+        for ok in ("kubectl -n a create configmap x --from-literal=a=b", "kubectl -n a scale deploy/x --replicas=1", "kubectl -n a get pod gone", "kubectl -n a set image deploy/x c=<正確版本>", "helm upgrade x"):
+            self.assertIsNone(self.run_check(ok), ok)
+
+    def test_bad_command_is_returned_to_model_once(self):
+        bad = json.dumps({"summary": "s", "solution": [{"step": "a", "command": "kubectl -n a delete pod gone"}]})
+        with mock.patch.object(clients, "chat", side_effect=[reply(bad), reply(bad)]) as chat, \
+             mock.patch.object(clients, "k8s_get", side_effect=clients.QueryError("HTTP 404: x")):
+            result, steps = analyze.analyze("t", [])
+        self.assertEqual(chat.call_count, 2)
+        self.assertIn("不存在", result["solution"][0]["check"])
 
 
 class MainTest(unittest.TestCase):
@@ -210,6 +257,11 @@ class NotifyTest(unittest.TestCase):
         cmd = "kubectl apply -f - <<'EOF'\nkind: X\nEOF"
         text, _ = notify.render("t", "c", {"summary": "s", "solution": [{"step": "a", "command": cmd}, {"step": "b"}]}, [])
         self.assertIn("\n" + cmd + "\n", text)
+
+    def test_terms_are_always_english(self):
+        for raw, want in [("容器一直重開", "container 一直重開"), ("這個容器的記憶體", "這個 container 的記憶體"), ("shop 命名空間", "shop namespace"),
+                          ("命名空間（namespace）裡", "namespace 裡"), ("2 個容器", "2 個 container"), ("kubectl -n a get pod", "kubectl -n a get pod")]:
+            self.assertEqual(notify.unify_terms(raw), want)
 
     def test_html_escaped(self):
         _, page = notify.render("t", "<script>", {"summary": "<b>", "solution": [{"step": "s", "command": "kubectl delete pod x"}, "x"]}, [])
