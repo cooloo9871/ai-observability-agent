@@ -26,11 +26,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: ai-agent
-          image: docker.io/library/python:3.12-slim
-          command: ["python", "-u", "/app/main.py"]
-          env:
-            - name: PYTHONDONTWRITEBYTECODE
-              value: "1"
+          image: ghcr.io/cooloo9871/ai-observability-agent:0.1.0
           envFrom:
             - configMapRef:
                 name: ai-agent-settings
@@ -52,14 +48,10 @@ spec:
             capabilities:
               drop: ["ALL"]
           volumeMounts:
-            - { name: code, mountPath: /app, readOnly: true }
             - { name: config, mountPath: /config, readOnly: true }
             - { name: llm, mountPath: /secrets/llm, readOnly: true }
             - { name: smtp, mountPath: /secrets/smtp, readOnly: true }
       volumes:
-        - name: code
-          configMap:
-            name: ai-agent-code
         - name: config
           configMap:
             name: ai-agent-config

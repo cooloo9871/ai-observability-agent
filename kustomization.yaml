@@ -5,16 +5,6 @@ resources:
   - deploy/rbac.yaml
   - deploy/deployment.yaml
 configMapGenerator:
-  - name: ai-agent-code
-    files:
-      - agent/main.py
-      - agent/settings.py
-      - agent/clients.py
-      - agent/k8s.py
-      - agent/collect.py
-      - agent/analyze.py
-      - agent/notify.py
-      - agent/mask.py
   - name: ai-agent-config
     files:
       - config/queries.toml

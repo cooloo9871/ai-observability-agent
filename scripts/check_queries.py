@@ -19,7 +19,7 @@ VM = os.environ["VM_URL"].rstrip("/") + "/api/v1/query"
 VL = os.environ["VL_URL"].rstrip("/") + "/select/logsql/"
 SAMPLE = {"namespace": "kube-system", "pod": "kube-apiserver-m1", "workload": "kube-apiserver",
           "container": "kube-apiserver", "service": "etcd-metrics", "node": "m1",
-          "node_ip": "192.168.1.55", "persistentvolumeclaim": "none"}
+          "node_ip": "10.0.0.1", "persistentvolumeclaim": "none"}
 failed = 0
 
 

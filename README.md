@@ -17,7 +17,7 @@ VMAlert ─▶ Alertmanager ─┬─▶ Gmail（原始告警，不受 agent 影
 - **唯讀**：RBAC 只有 `get`、`list`，不含 Secret 與 ConfigMap，不會修改叢集。
 - **遮罩**：密碼、token、私鑰、email 在送給 LLM 和寄信前會先遮罩（以樣式比對，無法保證涵蓋所有格式）。
 - **可降級**：LLM 失敗時改寄查到的原始資料；agent 故障時原始告警信仍照常寄出。
-- **無需 build image**：只用 Python 標準函式庫，程式以 ConfigMap 掛載。
+- **輕量**：只用 Python 標準函式庫，沒有第三方套件。
 
 ## 目錄
 
@@ -30,6 +30,17 @@ VMAlert ─▶ Alertmanager ─┬─▶ Gmail（原始告警，不受 agent 影
 | `alerting/` | 通用告警規則、log 統計規則、Alertmanager 路由 |
 | `tests/` | 單元測試與故障測試服務 |
 | `scripts/check_queries.py` | 對實際環境驗證所有查詢 |
+
+## Image
+
+`ghcr.io/cooloo9871/ai-observability-agent`，支援 amd64 與 arm64。推送 `v*` tag 時由 GitHub Actions 測試、建置並發佈。
+
+發佈新版：
+
+```bash
+git tag v0.1.1 && git push origin v0.1.1
+# 完成後把 deploy/deployment.yaml 的 image 版號改成 0.1.1，再執行 kubectl apply -k .
+```
 
 ## 部署
 
@@ -72,7 +83,7 @@ kubectl delete -f tests/faulty-apps.yaml
 | 支援新的指標或 log 查詢 | `config/queries.toml` |
 | 告訴 AI 某些現象是正常的 | `config/knowledge.md` |
 
-改完執行 `kubectl apply -k .`，Pod 會自動更新。
+以上都是設定，不需要重新建置 image，改完執行 `kubectl apply -k .`，Pod 會自動更新。
 
 ## 已知限制
 
@@ -80,3 +91,7 @@ kubectl delete -f tests/faulty-apps.yaml
 - 去重紀錄存在記憶體中，重啟後會清空，因此只能執行一個副本。
 - 同一 namespace 的同類告警，預設 1 小時內只分析一次。
 - AI 的結論可能有誤，執行建議指令前請先確認。
+
+## License
+
+[MIT](LICENSE)
