@@ -234,6 +234,18 @@ class MainTest(unittest.TestCase):
         self.assertFalse(main.covered({"namespace": "b", "pod": "p-1"}, alerts))
         self.assertFalse(main.covered({"namespace": "a", "pod": "other-1"}, alerts))
 
+    def test_failed_patrol_sends_no_mail_and_is_retried(self):
+        rows = [({"namespace": "a", "pod": "p-1"}, 1.0)]
+        queries = {"patrol": [{"title": "t", "query": "q"}]}
+        with mock.patch.object(clients, "query_metrics", side_effect=lambda q: [] if q.startswith("ALERTS") else rows), \
+             mock.patch.object(collect, "load_queries", return_value=queries), \
+             mock.patch.object(collect, "collect", return_value=("pod", [])), \
+             mock.patch.object(analyze, "analyze", side_effect=clients.QueryError("x")), \
+             mock.patch.object(notify, "send") as send:
+            self.assertEqual(main.patrol(), 1)
+            self.assertEqual(main.patrol(), 1)
+        send.assert_not_called()
+
     def test_llm_failure_still_sends_mail(self):
         with mock.patch.object(clients, "chat", side_effect=clients.QueryError("LLM down")), \
              mock.patch.object(analyze.time, "sleep"), \

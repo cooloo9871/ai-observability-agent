@@ -99,12 +99,13 @@ query = '''kubernetes.pod_namespace:="$namespace" $ERRORS | collapse_nums | stat
 minutes = 30
 
 # ---------- 巡檢：有結果就代表異常；用來補抓告警規則還沒觸發的問題 ----------
+# 用 kube_pod_info 排除已經刪除的 Pod，否則發版換掉的舊 Pod 也會被算進來
 [[patrol]]
 title = "1 小時內重啟過的 container（次數）"
-query = '''sum by (namespace, pod, container) (increase(kube_pod_container_status_restarts_total[1h])) >= 1'''
+query = '''sum by (namespace, pod, container) (increase(kube_pod_container_status_restarts_total[1h])) >= 1 and on (namespace, pod) (last_over_time(kube_pod_info[2m]))'''
 [[patrol]]
 title = "超過 15 分鐘仍未就緒的 Pod"
-query = '''max by (namespace, pod) (min_over_time(kube_pod_status_ready{condition="false"}[15m]) == 1) unless on (namespace, pod) (kube_pod_status_phase{phase="Succeeded"} == 1)'''
+query = '''max by (namespace, pod) (min_over_time(kube_pod_status_ready{condition="false"}[15m]) == 1) unless on (namespace, pod) (kube_pod_status_phase{phase=~"Succeeded|Failed"} == 1) and on (namespace, pod) (time() - last_over_time(kube_pod_created[2m]) > 900)'''
 [[patrol]]
 title = "依目前趨勢，3 天內磁碟會滿的節點（預估剩餘 bytes）"
 query = '''predict_linear(node_filesystem_avail_bytes{mountpoint="/", fstype!~"tmpfs|overlay"}[12h], 3 * 86400) < 0'''

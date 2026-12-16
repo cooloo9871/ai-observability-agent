@@ -40,8 +40,8 @@ VMAlert ─▶ Alertmanager ─▶ ai-agent ◀── 每小時巡檢
 發佈新版：
 
 ```bash
-git tag v0.1.3 && git push origin v0.1.3
-# 完成後把 deploy/deployment.yaml 的 image 版號改成 0.1.3，再執行 kubectl apply -k .
+git tag v0.1.4 && git push origin v0.1.4
+# 完成後把 deploy/deployment.yaml 的 image 版號改成 0.1.4，再執行 kubectl apply -k .
 ```
 
 ## 部署

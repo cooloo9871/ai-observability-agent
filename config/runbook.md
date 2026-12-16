@@ -16,3 +16,6 @@
 - Job 的 Pod template 不能修改，要刪除後重新建立。重建時要保留原本的 image、command 和設定。
 - 程式啟動很慢而被 liveness probe 砍掉：加 startupProbe，不要只拉長 liveness 的時間。
 - 不確定正確值（密碼、網址、image 版本、設定內容）時用 <說明> 表示，不要猜。
+- rollout restart 只用在「卡在重試間隔的應用」。資料庫、Vault、訊息佇列等有狀態的服務不要隨便重啟，修好後會自己恢復就不要加這一步。
+- Vault 是 Sealed：用 kubectl -n <namespace> exec -it <pod> -- vault operator unseal，執行後再依提示輸入 key，不要把 key 寫在指令裡。unseal 後絕對不要重啟 Pod，重啟會再次變成 Sealed。要避免每次重啟都手動 unseal，可設定 auto-unseal。
+- 密碼、token、key 不要直接寫在指令參數，會留在 shell 歷史紀錄。

@@ -1,5 +1,6 @@
 """第二段：LLM 看完基本資料後，自行決定還要查什麼，最後輸出結論。"""
 import json
+import logging
 import re
 import time
 
@@ -9,6 +10,8 @@ import k8s
 import settings
 from collect import fmt_logs, fmt_metrics
 from mask import mask
+
+log = logging.getLogger("agent")
 
 SYSTEM = """你是資深 Kubernetes 維運工程師，負責分析告警的根本原因，讀者是值班工程師。
 規則：
@@ -138,6 +141,7 @@ def analyze(task, sections, knowledge=""):
                 messages.append({"role": "user", "content": "以下指令檢查未通過，請修正後重新輸出完整的 JSON：\n"
                                  + "\n".join(f"- {c}\n  錯誤：{e}" for c, e in errors)})
                 continue
+            log.warning("LLM 回覆格式不正確 長度=%d 開頭=%r", len(msg.get("content") or ""), mask((msg.get("content") or "")[:200]))
             messages.append({"role": "assistant", "content": msg.get("content") or "（空白）"})
             messages.append({"role": "user", "content": "格式不正確，請只輸出規定的 JSON 物件。"})
             continue

@@ -110,6 +110,9 @@ def report(fallback_title, level, context, task, sections):
             stats["no_action"] += 1
             log.info("不需處理，不寄信 title=%r", mask(title))
             return True, result
+    if not result and level == "巡檢":
+        log.warning("巡檢分析失敗，不寄信，下次巡檢再試")
+        return False, None
     text, page = notify.render(title, context, result, sections)
     subject = notify.unify_terms(mask(f"[{level}] {title}" if result else f"[{level}｜AI 分析失敗] {title}"))
     for attempt in range(3):
