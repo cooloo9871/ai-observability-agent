@@ -88,7 +88,8 @@ def _pods_text(pods):
     bad = [p for p in pods if k8s.unhealthy(p)]
     good = [p for p in pods if not k8s.unhealthy(p)]
     shown = bad[:6] + good[:max(0, 4 - len(bad))]
-    return f"共 {len(pods)} 個 Pod，異常 {len(bad)} 個\n" + "\n".join(k8s.pod_line(p) for p in shown)
+    return f"共 {len(pods)} 個 Pod，異常 {len(bad)} 個\n" + "\n".join(
+        [k8s.pod_line(p) for p in shown] + [x for x in (k8s.pending_volumes(shown),) if x])
 
 
 def _workload_text(kind, ns, name):
@@ -127,7 +128,7 @@ def k8s_sections(kind, v):
 
         def pod():
             found["pod"] = k8s.fetch("pod", ns, v["pod"])
-            return k8s.pod_line(found["pod"])
+            return "\n".join(x for x in (k8s.pod_line(found["pod"]), k8s.pending_volumes([found["pod"]])) if x)
         _try(out, "Pod 狀態", pod)
         names = [v["pod"]]
 

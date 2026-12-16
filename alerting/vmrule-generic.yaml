@@ -122,6 +122,16 @@ spec:
           annotations:
             summary: "PVC 剩餘空間不到 15%"
             description: "{{ $labels.namespace }}/{{ $labels.persistentvolumeclaim }} 剩餘 {{ $value | printf \"%.1f\" }}%"
+    - name: ai-agent
+      interval: 30s
+      rules:
+        - alert: AIAgentDown             # 唯一不經過 agent、直接寄信的告警
+          expr: up{namespace="monitoring", service="ai-agent"} == 0 or absent(up{namespace="monitoring", service="ai-agent"})
+          for: 5m
+          labels: { severity: critical }
+          annotations:
+            summary: "AI agent 停止運作"
+            description: "在它恢復之前不會收到其他告警信。請執行：kubectl -n monitoring describe pod -l app.kubernetes.io/name=ai-agent"
     - name: generic.target
       interval: 30s
       rules:

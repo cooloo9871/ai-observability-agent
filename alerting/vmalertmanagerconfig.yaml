@@ -1,4 +1,5 @@
-# critical 與 warning 同時送給 AI agent 和 Gmail；兩條路獨立，agent 故障不影響原始告警信
+# 所有告警都交給 AI agent，由它分析後寄一封信。
+# 只有 agent 自己停止運作時，才由 Alertmanager 直接寄信通知。
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMAlertmanagerConfig
 metadata:
@@ -10,15 +11,14 @@ spec:
     group_by: ["alertname", "namespace"]
     group_wait: 30s
     group_interval: 5m
-    repeat_interval: 12h
+    repeat_interval: 24h             # 一直沒處理的問題，每天提醒一次
     routes:
+      - matchers:
+          - alertname="AIAgentDown"
+        receiver: "gmail"
       - matchers:
           - severity=~"critical|warning"
         receiver: "ai-agent"
-        continue: true
-      - matchers:
-          - severity=~"critical|warning"
-        receiver: "gmail"
   receivers:
     - name: "null"
     - name: "ai-agent"
@@ -35,6 +35,6 @@ spec:
             name: alertmanager-gmail-auth
             key: password
           require_tls: true
-          send_resolved: true
+          send_resolved: false
           headers:
-            Subject: '[{{ .Status | toUpper }}] {{ .GroupLabels.alertname }} {{ .GroupLabels.namespace }}'
+            Subject: "[嚴重] AI agent 停止運作，告警暫時不會寄出"

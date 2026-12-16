@@ -3,12 +3,11 @@
 在 VictoriaMetrics + VictoriaLogs 上運行的通用型 AI 值班工程師。收到告警後自動查詢 metrics、log 與 Kubernetes 狀態，交給 LLM 找出根本原因，再把分析寄到信箱；另外每小時主動巡檢一次。
 
 ```
-VMAlert ─▶ Alertmanager ─┬─▶ Gmail（原始告警，不受 agent 影響）
-                         └─▶ ai-agent ◀── 每小時巡檢
-                                │ 1. 依告警 label 執行查詢範本
-                                │ 2. LLM 視情況用唯讀工具繼續追查
-                                ▼
-                              Gmail（[AI 分析] 現象、原因、證據、建議指令）
+VMAlert ─▶ Alertmanager ─▶ ai-agent ◀── 每小時巡檢
+                              │ 1. 合併相關告警，依 label 執行查詢範本
+                              │ 2. LLM 視情況用唯讀工具繼續追查
+                              ▼
+                  一個問題一封信：問題、原因、解決方法
 ```
 
 ## 特性
@@ -16,7 +15,8 @@ VMAlert ─▶ Alertmanager ─┬─▶ Gmail（原始告警，不受 agent 影
 - **通用**：程式和規則都不寫死服務名稱，新服務部署後自動納入監控。
 - **唯讀**：RBAC 只有 `get`、`list`，不含 Secret 與 ConfigMap，不會修改叢集。
 - **遮罩**：密碼、token、私鑰、email 在送給 LLM 和寄信前會先遮罩（以樣式比對，無法保證涵蓋所有格式）。
-- **可降級**：LLM 失敗時改寄查到的原始資料；agent 故障時原始告警信仍照常寄出。
+- **一個問題一封信**：同一根本原因引發的多個告警會合併；AI 判斷不需處理的一般告警只留紀錄，不寄信。
+- **可降級**：LLM 失敗時改寄查到的原始資料；agent 停止運作時，Alertmanager 會直接寄信通知。
 - **輕量**：只用 Python 標準函式庫，沒有第三方套件。
 
 ## 目錄
@@ -38,8 +38,8 @@ VMAlert ─▶ Alertmanager ─┬─▶ Gmail（原始告警，不受 agent 影
 發佈新版：
 
 ```bash
-git tag v0.1.1 && git push origin v0.1.1
-# 完成後把 deploy/deployment.yaml 的 image 版號改成 0.1.1，再執行 kubectl apply -k .
+git tag v0.1.2 && git push origin v0.1.2
+# 完成後把 deploy/deployment.yaml 的 image 版號改成 0.1.2，再執行 kubectl apply -k .
 ```
 
 ## 部署
@@ -70,7 +70,7 @@ kubectl apply -f alerting/
 ```bash
 python3 -m unittest discover -s tests
 
-kubectl apply -f tests/faulty-apps.yaml     # 四種故障，數分鐘內會收到分析信
+kubectl apply -f tests/faulty-apps.yaml     # 四種故障，約 5 分鐘內會收到分析信
 kubectl delete -f tests/faulty-apps.yaml
 ```
 
@@ -78,7 +78,7 @@ kubectl delete -f tests/faulty-apps.yaml
 
 | 想做的事 | 修改 |
 |---|---|
-| 不監控某些 namespace | `settings.env` 的 `EXCLUDE_NAMESPACES`（只影響 agent，原始告警信仍會寄出） |
+| 不監控某些 namespace | `settings.env` 的 `EXCLUDE_NAMESPACES` |
 | 更換巡檢頻率，或關閉巡檢 | `PATROL_INTERVAL`（秒，0 為關閉） |
 | 支援新的指標或 log 查詢 | `config/queries.toml` |
 | 告訴 AI 某些現象是正常的 | `config/knowledge.md` |
@@ -89,7 +89,8 @@ kubectl delete -f tests/faulty-apps.yaml
 
 - 刻意縮到 0 的服務不算異常，重要服務請另外加 `absent(up{...})` 規則。
 - 去重紀錄存在記憶體中，重啟後會清空，因此只能執行一個副本。
-- 同一 namespace 的同類告警，預設 1 小時內只分析一次。
+- 同一事件預設 4 小時內不重複寄信，嚴重程度升高時除外；一直未處理則每天提醒一次。
+- agent 停止運作期間不會收到其他告警信，恢復後由 Alertmanager 重新送出仍在發生的告警。
 - AI 的結論可能有誤，執行建議指令前請先確認。
 
 ## License

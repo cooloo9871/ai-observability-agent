@@ -8,42 +8,55 @@ from email.message import EmailMessage
 import settings
 from mask import mask
 
-READ_ONLY = re.compile(r"^\s*kubectl\s+(?:-n\s+\S+\s+|--namespace[= ]\S+\s+)?(get|describe|logs|top|events|explain|version|api-resources|rollout\s+(status|history)|auth\s+can-i)\b")
+READ_ONLY = re.compile(r"^\s*kubectl\s+(?:-n\s+\S+\s+|--namespace[= ]\S+\s+)?(get|describe|logs|wait|top|events|explain|version|api-resources|rollout\s+(status|history)|auth\s+can-i)\b")
 
 
 def is_read_only(cmd):
-    return bool(READ_ONLY.match(cmd)) and not re.search(r"[;&`>]|\$\(|\|\s*(xargs|sh|bash|kubectl)", cmd)
+    parts = cmd.split("&&")
+    return all(READ_ONLY.match(p) and not re.search(r"[;&`>]|\$\(|\|\s*(xargs|sh|bash|kubectl)", p) for p in parts)
 
 
 def _list(v):
-    return [str(x) for x in v] if isinstance(v, list) else [str(v)] if v else []
+    return v if isinstance(v, list) else [v] if v else []
 
 
-def render(title, context, result, steps, sections):
+def _solution(result):
+    out = []
+    for i, x in enumerate(_list(result.get("solution")), 1):
+        x = x if isinstance(x, dict) else {"step": str(x)}
+        out.append(f"{i}. {x.get('step', '')}")
+        cmd = str(x.get("command") or "").strip()
+        if cmd:
+            if not is_read_only(cmd):
+                out.append("# 會變更環境，執行前請確認")
+            out.append(cmd + "\n")   # 不縮排，多行指令才能直接複製執行
+    return "\n".join(out).rstrip()
+
+
+def render(title, context, result, sections):
     """回傳 (純文字, HTML)。result 為 None 代表 AI 分析失敗，改附上查到的原始資料。"""
-    blocks = [("告警內容", context)]
     if result:
-        blocks += [("發生什麼事", str(result.get("summary", ""))),
-                   (f"可能原因（信心：{result.get('confidence', '未提供')}）", str(result.get("root_cause", ""))),
-                   ("影響範圍", str(result.get("impact", ""))),
-                   ("證據", "\n".join("• " + x for x in _list(result.get("evidence")))),
-                   ("建議處理", "\n".join("• " + x for x in _list(result.get("suggestions")))),
-                   ("建議指令（AI 產生，執行前請確認）", "\n".join(
-                       x + ("" if is_read_only(x) else "    # ⚠ 會變更環境") for x in _list(result.get("commands"))))]
-        if steps:
-            blocks.append(("AI 追查過程", "\n".join(f"{i}. {s}" for i, s in enumerate(steps, 1))))
+        blocks = [("問題", str(result.get("summary", ""))),
+                  (f"原因（AI 信心：{result.get('confidence', '未提供')}）", str(result.get("root_cause", ""))),
+                  ("解決方法", _solution(result)),
+                  ("確認已修復", str(result.get("verify") or "")),
+                  ("判斷依據", "\n".join("• " + str(x) for x in _list(result.get("evidence"))[:4])),
+                  ("觸發的告警", context)]
     else:
-        blocks.append(("AI 分析失敗", "以下是系統查到的原始資料，請人工判斷。"))
+        blocks = [("AI 分析失敗", "以下是系統查到的原始資料，請人工判斷。"), ("觸發的告警", context)]
         blocks += [(t, x[:2500]) for t, x in sections]
-    blocks = [(t, mask(x)) for t, x in blocks if x]
+    blocks = [(mask(t), mask(x)) for t, x in blocks if x]
+    title = mask(title)
     text = title + "\n\n" + "\n\n".join(f"【{t}】\n{x}" for t, x in blocks)
-    mono = ("建議指令", "AI 追查過程", "告警內容")
-    rows = "".join(
-        f'<h3 style="margin:18px 0 6px;font-size:15px;color:#1f2937">{html.escape(t)}</h3>'
-        f'<div style="white-space:pre-wrap;line-height:1.6;font-size:14px;color:#111827;'
-        + ("font-family:monospace;font-size:13px;background:#f3f4f6;padding:10px;border-radius:6px;"
-           if t.startswith(mono) or not result else "")
-        + f'">{html.escape(x)}</div>' for t, x in blocks)
+    rows = ""
+    for t, x in blocks:
+        style = "white-space:pre-wrap;line-height:1.6;font-size:14px;color:#111827;"
+        if t in ("解決方法", "確認已修復"):
+            style += "font-family:monospace;background:#eef6ee;border-left:4px solid #2e7d32;padding:10px;"
+        elif t in ("判斷依據", "觸發的告警"):
+            style += "font-size:12px;color:#6b7280;"
+        rows += (f'<h3 style="margin:18px 0 6px;font-size:15px;color:#1f2937">{html.escape(t)}</h3>'
+                 f'<div style="{style}">{html.escape(x)}</div>')
     page = f'<div style="max-width:760px;font-family:sans-serif"><h2 style="font-size:18px">{html.escape(title)}</h2>{rows}</div>'
     return text, page
 

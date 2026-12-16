@@ -31,7 +31,8 @@ SMTP_USER = os.environ.get("SMTP_USER", "")
 SMTP_PASSWORD = _file(os.environ.get("SMTP_PASSWORD_FILE", "/secrets/smtp/password"))
 MAIL_TO = [x.strip() for x in os.environ.get("MAIL_TO", "").split(",") if x.strip()]
 
-DEDUPE_SECONDS = _int("DEDUPE_SECONDS", 3600)
+DEDUPE_SECONDS = _int("DEDUPE_SECONDS", 14400)          # 同一事件多久內不重複寄信
+BATCH_SECONDS = _int("BATCH_SECONDS", 60)                # 等待相關告警到齊再一起分析
 PATROL_INTERVAL = _int("PATROL_INTERVAL", 3600)          # 0 = 關閉巡檢
 PATROL_REPEAT_SECONDS = _int("PATROL_REPEAT_SECONDS", 86400)
 EXCLUDE_NAMESPACES = {x.strip() for x in os.environ.get("EXCLUDE_NAMESPACES", "").split(",") if x.strip()}

@@ -70,6 +70,16 @@ class K8sTest(unittest.TestCase):
         self.assertNotIn("topsecret", s)
         self.assertIn("DB_PASS=***", s)
 
+    def test_pending_pod_shows_pvc_problem(self):
+        pod = {"metadata": {"name": "db-0", "namespace": "a"}, "status": {"phase": "Pending"},
+               "spec": {"volumes": [{"persistentVolumeClaim": {"claimName": "data"}}, {"emptyDir": {}}]}}
+        pvc = {"spec": {"storageClassName": "fast"}, "status": {"phase": "Pending"}}
+        ev = {"items": [{"metadata": {}, "involvedObject": {"kind": "PersistentVolumeClaim", "name": "data"}, "message": "fast not found"}]}
+        with mock.patch.object(clients, "k8s_get", side_effect=lambda p, q=None: ev if p.endswith("events") else pvc):
+            text = k8s.pending_volumes([pod])
+        self.assertIn("storageClassName=fast", text)
+        self.assertIn("fast not found", text)
+
     def test_secret_kind_rejected(self):
         for kind in ("secret", "configmap"):
             with self.assertRaises(clients.QueryError):
@@ -114,23 +124,60 @@ class AnalyzeTest(unittest.TestCase):
 
 class MainTest(unittest.TestCase):
     def setUp(self):
-        main.alert_dedupe = main.Dedupe(3600)
-        while not main.jobs.empty():
-            main.jobs.get_nowait()
+        main.known = main.Incidents(3600)
+        main.patrol_known = main.Incidents(86400)
+        self.now = [0]
+        main.batches = main.Batcher(60, lambda: self.now[0])
 
-    def test_groups_and_dedupes(self):
-        p = {"alerts": [alert(alertname="A", namespace="n", pod="1"), alert(alertname="A", namespace="n", pod="2"),
-                        alert(alertname="A", namespace="m", pod="3"), {**alert(alertname="B"), "status": "resolved"}]}
-        self.assertEqual(main.accept(p), 2)
-        self.assertEqual(main.accept(p), 0)
+    def run_batches(self, result):
+        """處理所有到期的批次，回傳寄出的主旨。"""
+        self.now[0] += 60
+        with mock.patch.object(analyze, "analyze", return_value=(result, [])), \
+             mock.patch.object(collect, "collect", return_value=("pod", [])), mock.patch.object(notify, "send") as send:
+            while (b := main.batches.due()):
+                main.handle(b)
+        return [c.args[0] for c in send.call_args_list]
 
-    def test_dedupe_expires(self):
+    def test_one_root_cause_one_mail(self):
+        crash = alert(alertname="PodCrashLooping", severity="critical", namespace="shop", pod="order-api-7c75c64-jnvhm", container="order-api")
+        main.accept({"alerts": [crash]})
+        self.assertIsNone(main.batches.due())
+        sent = self.run_batches({"title": "order-api 連不到 mysql", "summary": "s", "related": ["shop/mysql-0", "shop/mysql-data"]})
+        self.assertEqual(sent, ["[嚴重] order-api 連不到 mysql"])
+        later = [crash, alert(alertname="DeploymentReplicasUnavailable", severity="warning", namespace="shop", deployment="order-api"),
+                 alert(alertname="StatefulSetReplicasNotReady", severity="warning", namespace="shop", statefulset="mysql"),
+                 alert(alertname="LogErrorSpike", severity="warning", namespace="shop", container="order-api")]
+        self.assertEqual(main.accept({"alerts": later}), 0)
+        self.assertEqual(main.accept({"alerts": [alert(alertname="PodCrashLooping", namespace="shop", pod="order-api-gateway-7c75c64-abcde"),
+                                                 alert(alertname="DeploymentReplicasUnavailable", namespace="other", deployment="order-api")]}), 2)
+
+    def test_same_namespace_is_batched(self):
+        main.accept({"alerts": [alert(alertname="A", namespace="n", pod="x-0"), alert(alertname="B", namespace="n", deployment="y"),
+                                alert(alertname="A", namespace="m", pod="x-0"), {**alert(alertname="C"), "status": "resolved"}]})
+        self.assertEqual(len(main.batches), 2)
+        self.assertEqual(len(self.run_batches({"title": "t", "summary": "s"})), 2)
+
+    def test_no_action_warning_is_silent_but_critical_is_not(self):
+        quiet = {"title": "t", "summary": "s", "needs_action": False}
+        main.accept({"alerts": [alert(alertname="A", severity="warning", namespace="n", pod="x-0")]})
+        self.assertEqual(self.run_batches(quiet), [])
+        main.accept({"alerts": [alert(alertname="B", severity="critical", namespace="n", pod="x-0")]})
+        self.assertEqual(len(self.run_batches(quiet)), 1)
+
+    def test_failed_mail_is_not_recorded(self):
+        a = alert(alertname="A", namespace="n", pod="x-0")
+        with mock.patch.object(main, "report", return_value=(False, None)), mock.patch.object(collect, "collect", return_value=("pod", [])):
+            main.handle([a])
+        self.assertFalse(main.known.known(a["labels"]))
+
+    def test_incident_expires(self):
         now = [0]
-        d = main.Dedupe(10, lambda: now[0])
-        self.assertTrue(d.first("k"))
-        self.assertFalse(d.first("k"))
+        i = main.Incidents(10, lambda: now[0])
+        lb = {"namespace": "n", "deployment": "d"}
+        i.record([lb])
+        self.assertTrue(i.known(lb))
         now[0] = 11
-        self.assertTrue(d.first("k"))
+        self.assertFalse(i.known(lb))
 
     def test_patrol_skips_what_is_already_alerting(self):
         alerts = [{"namespace": "a", "pod": "p-1"}, {"namespace": "a", "statefulset": "db"}, {"instance": "1:9100"}]
@@ -144,7 +191,7 @@ class MainTest(unittest.TestCase):
         with mock.patch.object(clients, "chat", side_effect=clients.QueryError("LLM down")), \
              mock.patch.object(analyze.time, "sleep"), \
              mock.patch.object(notify, "send") as send:
-            self.assertTrue(main.report("[AI 分析] X", "X", "ctx", "task", [("Pod 狀態", "CrashLoop")]))
+            self.assertTrue(main.report("X", "警告", "ctx", "task", [("Pod 狀態", "CrashLoop")])[0])
         subject, text, _ = send.call_args.args
         self.assertIn("分析失敗", subject)
         self.assertIn("CrashLoop", text)
@@ -155,11 +202,17 @@ class NotifyTest(unittest.TestCase):
         for cmd, ok in [("kubectl get pod -n a", True), ("kubectl -n a logs x --tail=5", True),
                         ("kubectl rollout status deploy/x", True), ("kubectl rollout restart deploy/x", False),
                         ("kubectl delete pod x", False), ("kubectl get pod; rm -rf /", False),
+                        ("kubectl get pod -n a && kubectl get pvc -n a", True), ("kubectl get pod && kubectl delete pod x", False),
                         ("kubectl get po -o name | xargs kubectl delete", False)]:
             self.assertEqual(notify.is_read_only(cmd), ok, cmd)
 
+    def test_multiline_command_can_be_pasted(self):
+        cmd = "kubectl apply -f - <<'EOF'\nkind: X\nEOF"
+        text, _ = notify.render("t", "c", {"summary": "s", "solution": [{"step": "a", "command": cmd}, {"step": "b"}]}, [])
+        self.assertIn("\n" + cmd + "\n", text)
+
     def test_html_escaped(self):
-        _, page = notify.render("t", "<script>", {"summary": "<b>"}, [], [])
+        _, page = notify.render("t", "<script>", {"summary": "<b>", "solution": [{"step": "s", "command": "kubectl delete pod x"}, "x"]}, [])
         self.assertNotIn("<script>", page)
 
 

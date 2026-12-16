@@ -101,5 +101,28 @@ def events(namespace, names, limit=20):
             f"x{e.get('count') or 1}: {e.get('message', '')[:400]}" for e in hit[:limit]]
 
 
+def pending_volumes(pods):
+    """Pending 的 Pod 常卡在 PVC，直接附上未綁定 PVC 的設定與事件。"""
+    out, seen = [], set()
+    for p in pods:
+        if p.get("status", {}).get("phase") != "Pending":
+            continue
+        ns = p["metadata"].get("namespace")
+        for v in p.get("spec", {}).get("volumes", []):
+            name = (v.get("persistentVolumeClaim") or {}).get("claimName")
+            if not name or (ns, name) in seen or len(seen) >= 5:
+                continue
+            seen.add((ns, name))
+            try:
+                c = fetch("persistentvolumeclaim", ns, name)
+                if c.get("status", {}).get("phase") != "Bound":
+                    out.append(f"PVC {ns}/{name} phase={c.get('status', {}).get('phase')} "
+                               f"storageClassName={c['spec'].get('storageClassName')}")
+                    out += ["  " + e for e in events(ns, [name], 3)]
+            except clients.QueryError as e:
+                out.append(f"PVC {ns}/{name} 查詢失敗: {e}")
+    return "\n".join(out)
+
+
 def selector_text(labels):
     return ",".join(f"{k}={v}" for k, v in (labels or {}).items())

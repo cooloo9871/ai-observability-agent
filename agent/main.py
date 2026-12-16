@@ -1,7 +1,6 @@
 """進入點：接收 Alertmanager webhook、定時巡檢、依序分析並寄信。"""
 import json
 import logging
-import queue
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,66 +10,57 @@ import clients
 import collect
 import notify
 import settings
+from incidents import Incidents, names, where
 from mask import mask
 
 log = logging.getLogger("agent")
-jobs = queue.Queue(maxsize=100)
-stats = {"alerts_received": 0, "alerts_skipped": 0, "analysis_ok": 0, "analysis_failed": 0,
+stats = {"alerts_received": 0, "alerts_skipped": 0, "analysis_ok": 0, "analysis_failed": 0, "no_action": 0,
          "mail_sent": 0, "mail_failed": 0, "patrols": 0, "patrol_failed": 0, "patrol_findings": 0}
+known = Incidents(settings.DEDUPE_SECONDS)
+patrol_known = Incidents(settings.PATROL_REPEAT_SECONDS)
 
 
-class Dedupe:
-    """同一個 key 在 ttl 秒內只放行一次。"""
-    def __init__(self, ttl, clock=time.monotonic):
-        self.ttl, self.clock, self.seen, self.lock = ttl, clock, {}, threading.Lock()
+class Batcher:
+    """同一 namespace 的告警先累積 wait 秒，再一起交給 worker。"""
+    def __init__(self, wait, clock=time.monotonic):
+        self.wait, self.clock, self.groups, self.lock = wait, clock, {}, threading.Lock()
 
-    def first(self, key):
+    def add(self, alert):
+        lb = alert["labels"]
+        key = where(lb) or "/".join(sorted(names(lb)))
         with self.lock:
-            now = self.clock()
-            self.seen = {k: t for k, t in self.seen.items() if now - t < self.ttl}
-            if key in self.seen:
-                return False
-            self.seen[key] = now
-            return True
+            first, alerts = self.groups.setdefault(key, (self.clock(), []))
+            if len(alerts) < 50 and all(a["labels"] != lb for a in alerts):
+                alerts.append(alert)
 
-    def forget(self, key):
+    def due(self):
         with self.lock:
-            self.seen.pop(key, None)
+            for key, (first, alerts) in self.groups.items():
+                if self.clock() - first >= self.wait:
+                    del self.groups[key]
+                    return alerts
+        return None
+
+    def __len__(self):
+        return len(self.groups)
 
 
-alert_dedupe = Dedupe(settings.DEDUPE_SECONDS)
-patrol_dedupe = Dedupe(settings.PATROL_REPEAT_SECONDS)
-
-
-def alert_key(alert):
-    """同一 namespace 的同類告警視為同一件事。"""
-    lb = alert.get("labels", {})
-    where = lb.get("namespace") or lb.get("node") or lb.get("instance") or ""
-    return lb.get("alertname", "?"), where
+batches = Batcher(settings.BATCH_SECONDS)
 
 
 def accept(payload):
-    """把 webhook 內容依 key 分組後排入佇列，回傳排入的數量。"""
-    groups = {}
+    """接收 webhook，略過已處理過的事件，回傳排入的告警數。"""
+    n = 0
     for a in payload.get("alerts", []):
+        lb = a.get("labels") or {}
         if a.get("status") != "firing":
             continue
         stats["alerts_received"] += 1
-        if a.get("labels", {}).get("namespace") in settings.EXCLUDE_NAMESPACES:
+        if lb.get("namespace") in settings.EXCLUDE_NAMESPACES or known.known(lb):
             stats["alerts_skipped"] += 1
             continue
-        groups.setdefault(alert_key(a), []).append(a)
-    n = 0
-    for key, alerts in groups.items():
-        if not alert_dedupe.first(key):
-            stats["alerts_skipped"] += len(alerts)
-            continue
-        try:
-            jobs.put_nowait((key, alerts))
-            n += 1
-        except queue.Full:
-            alert_dedupe.forget(key)
-            log.error("佇列已滿，略過 %s", key)
+        batches.add({**a, "labels": lb})
+        n += 1
     return n
 
 
@@ -94,46 +84,72 @@ def describe(alerts):
     return "\n\n".join(out)
 
 
-def report(subject, title, context, task, sections):
-    """分析並寄信。LLM 失敗時仍寄出查到的原始資料。"""
-    result, steps = None, []
-    start = time.monotonic()
+def report(fallback_title, level, context, task, sections):
+    """分析並寄信，回傳 (是否處理完成, 結論)。LLM 失敗時仍寄出查到的原始資料。"""
+    result, steps, start = None, [], time.monotonic()
     try:
         result, steps = analyze.analyze(task, sections, knowledge())
         stats["analysis_ok"] += 1
     except Exception as e:
         stats["analysis_failed"] += 1
         log.error("AI 分析失敗: %s", e)
-        subject = subject.replace("[AI 分析]", "[AI 分析失敗]").replace("[AI 巡檢]", "[AI 巡檢，分析失敗]")
-    log.info("分析完成 subject=%r ok=%s steps=%d sec=%.1f", subject, bool(result), len(steps), time.monotonic() - start)
+    title = str((result or {}).get("title") or fallback_title)
+    log.info("分析完成 title=%r ok=%s steps=%d sec=%.1f", mask(title), bool(result), len(steps), time.monotonic() - start)
     if result:
-        log.info("分析結論 %s", mask(json.dumps({"subject": subject, "result": result, "steps": steps}, ensure_ascii=False)))
-    text, page = notify.render(title, context, result, steps, sections)
+        log.info("分析結論 %s", mask(json.dumps({"result": result, "steps": steps}, ensure_ascii=False)))
+        if result.get("needs_action") is False and level != "嚴重":
+            stats["no_action"] += 1
+            log.info("不需處理，不寄信 title=%r", mask(title))
+            return True, result
+    text, page = notify.render(title, context, result, sections)
+    subject = mask(f"[{level}] {title}" if result else f"[{level}｜AI 分析失敗] {title}")
     for attempt in range(3):
         try:
             notify.send(subject, text, page)
             stats["mail_sent"] += 1
-            return True
+            log.info("已寄信 subject=%r", subject)
+            return True, result
         except Exception as e:
             log.error("寄信失敗（第 %d 次）: %s", attempt + 1, e)
             time.sleep(5 * (attempt + 1))
     stats["mail_failed"] += 1
-    return False
+    return False, result
+
+
+def related(result):
+    r = (result or {}).get("related")
+    return r if isinstance(r, list) else []
+
+
+def samples(alerts, limit=4):
+    """每個對象只取一個告警當樣本，嚴重的優先。"""
+    out, seen = [], set()
+    for a in sorted(alerts, key=lambda x: x["labels"].get("severity") != "critical"):
+        key = frozenset(names(a["labels"]))
+        if not seen & key:
+            out.append(a)
+            seen |= key
+    return out[:limit]
 
 
 def handle(alerts):
-    name, where = alert_key(alerts[0])
+    alerts = [a for a in alerts if not known.known(a["labels"])]   # 等待期間可能已被其他事件涵蓋
+    if not alerts:
+        return
     queries, sections = collect.load_queries(), []
-    for a in alerts[:3]:  # 同類告警取前 3 個當樣本
+    for a in samples(alerts):
         kind, part = collect.collect(a, queries)
-        tag = next((a["labels"][k] for k in ("pod", "deployment", "statefulset", "daemonset", "job_name",
-                                             "persistentvolumeclaim", "container", "service", "node", "instance")
-                    if a["labels"].get(k)), "")
+        tag = "/".join(sorted(names(a["labels"]), key=len)[-1:])
         sections += [(f"{tag} {t}".strip(), x) for t, x in part]
-        log.info("收集資料 alert=%s kind=%s target=%s sections=%d", name, kind, tag, len(part))
+        log.info("收集資料 alert=%s kind=%s target=%s sections=%d", a["labels"].get("alertname"), kind, tag, len(part))
     context = describe(alerts)
-    return report(f"[AI 分析] {name} {where}".strip(), f"{name} {where}".strip(), context,
-                  f"現在時間（UTC）：{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}\n請分析以下告警：\n{context}", sections)
+    level = "嚴重" if any(a["labels"].get("severity") == "critical" for a in alerts) else "警告"
+    first = alerts[0]["labels"]
+    done, result = report(f"{first.get('alertname')} {where(first)}".strip(), level, context,
+                          f"現在時間（UTC）：{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}\n"
+                          f"請分析以下告警：\n{context}", sections)
+    if done:
+        known.record([a["labels"] for a in alerts], related(result))
 
 
 def alerting_now():
@@ -159,7 +175,7 @@ def covered(labels, alerts):
 def patrol():
     """執行巡檢查詢，排除已經在告警的項目，有新異常才分析。"""
     stats["patrols"] += 1
-    found, keys = [], []
+    found = []
     try:
         alerts = alerting_now()
     except Exception as e:
@@ -175,9 +191,7 @@ def patrol():
         for labels, value in rows:
             if labels.get("namespace") in settings.EXCLUDE_NAMESPACES or covered(labels, alerts):
                 continue
-            key = (c["title"],) + tuple(sorted((k, v) for k, v in labels.items() if k != "__name__"))
-            if patrol_dedupe.first(key):
-                keys.append(key)
+            if not known.known(labels) and not patrol_known.known(labels):
                 found.append((c["title"], labels, value))
     if not found:
         log.info("巡檢完成，沒有新的異常")
@@ -191,37 +205,30 @@ def patrol():
     for title, labels, _ in found[:4]:
         _, part = collect.collect({"labels": labels}, queries)
         sections += [(f"{labels.get('pod') or labels.get('container') or labels.get('node') or ''} {t}".strip(), x) for t, x in part]
-    ok = report(f"[AI 巡檢] 發現 {len(found)} 項異常", f"定時巡檢發現 {len(found)} 項異常", context,
-                f"現在時間（UTC）：{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}\n"
-                f"定時巡檢發現以下異常，請判斷哪些需要處理、哪些可能互相有關：\n{context}", sections)
-    if not ok:
-        for k in keys:
-            patrol_dedupe.forget(k)
+    done, result = report(f"巡檢發現 {len(found)} 項異常", "巡檢", context,
+                          f"現在時間（UTC）：{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}\n"
+                          f"定時巡檢發現以下異常，請判斷哪些需要處理、哪些可能互相有關：\n{context}", sections)
+    if done:
+        patrol_known.record([lb for _, lb, _ in found])
+        if not result or result.get("needs_action") is not False:
+            known.record([lb for _, lb, _ in found], related(result), level=2)   # 已寄信，後續相同告警不再寄
     return len(found)
 
 
 def worker():
+    next_patrol = time.monotonic() + 60
     while True:
-        key, alerts = jobs.get()
         try:
-            if key == "patrol":
+            alerts = batches.due()
+            if alerts:
+                handle(alerts)
+            elif settings.PATROL_INTERVAL > 0 and time.monotonic() >= next_patrol:
+                next_patrol = time.monotonic() + settings.PATROL_INTERVAL
                 patrol()
-            elif not handle(alerts):
-                alert_dedupe.forget(key)
+            else:
+                time.sleep(1)
         except Exception:
-            log.exception("處理失敗 %s", key)
-            if key != "patrol":
-                alert_dedupe.forget(key)
-
-
-def patrol_timer():
-    time.sleep(60)
-    while True:
-        try:
-            jobs.put_nowait(("patrol", None))
-        except queue.Full:
-            log.error("佇列已滿，略過這次巡檢")
-        time.sleep(settings.PATROL_INTERVAL)
+            log.exception("處理失敗")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -237,7 +244,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/healthz":
             self._reply(200, '{"status":"ok"}')
         elif self.path == "/metrics":
-            lines = [f"ai_agent_{k}_total {v}" for k, v in stats.items()] + [f"ai_agent_queue_length {jobs.qsize()}"]
+            lines = [f"ai_agent_{k}_total {v}" for k, v in stats.items()] + [f"ai_agent_queue_length {len(batches)}"]
             self._reply(200, "\n".join(lines) + "\n", "text/plain")
         else:
             self._reply(404, '{"error":"not found"}')
@@ -267,8 +274,6 @@ def main():
         raise SystemExit("缺少設定: " + ", ".join(missing))
     collect.load_queries()
     threading.Thread(target=worker, daemon=True).start()
-    if settings.PATROL_INTERVAL > 0:
-        threading.Thread(target=patrol_timer, daemon=True).start()
     log.info("AI agent 啟動 model=%s patrol=%ss", settings.LLM_MODEL, settings.PATROL_INTERVAL)
     ThreadingHTTPServer(("", settings.PORT), Handler).serve_forever()
 
