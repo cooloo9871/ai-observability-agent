@@ -54,9 +54,7 @@ def render(title, context, result, sections):
         blocks = [("問題", str(result.get("summary", ""))),
                   (f"原因（AI 信心：{result.get('confidence', '未提供')}）", str(result.get("root_cause", ""))),
                   ("解決方法", _solution(result)),
-                  ("確認已修復", str(result.get("verify") or "")),
-                  ("判斷依據", "\n".join("• " + str(x) for x in _list(result.get("evidence"))[:4])),
-                  ("觸發的告警", context)]
+                  ("確認已修復", str(result.get("verify") or ""))]   # 判斷依據只寫進 log
     else:
         blocks = [("AI 分析失敗", "以下是系統查到的原始資料，請人工判斷。"), ("觸發的告警", context)]
         blocks += [(t, x[:2500]) for t, x in sections]
@@ -68,7 +66,7 @@ def render(title, context, result, sections):
         style = "white-space:pre-wrap;line-height:1.6;font-size:14px;color:#111827;"
         if t in ("解決方法", "確認已修復"):
             style += "font-family:monospace;background:#eef6ee;border-left:4px solid #2e7d32;padding:10px;"
-        elif t in ("判斷依據", "觸發的告警"):
+        elif t == "觸發的告警":
             style += "font-size:12px;color:#6b7280;"
         rows += (f'<h3 style="margin:18px 0 6px;font-size:15px;color:#1f2937">{html.escape(t)}</h3>'
                  f'<div style="{style}">{html.escape(x)}</div>')

@@ -313,6 +313,12 @@ class NotifyTest(unittest.TestCase):
                           ("命名空間（namespace）裡", "namespace 裡"), ("2 個容器", "2 個 container"), ("kubectl -n a get pod", "kubectl -n a get pod")]:
             self.assertEqual(notify.unify_terms(raw), want)
 
+    def test_mail_omits_evidence_and_raw_alerts(self):
+        text, page = notify.render("t", "ALERT-CONTEXT", {"summary": "s", "evidence": ["EVIDENCE"]}, [])
+        for x in ("ALERT-CONTEXT", "EVIDENCE"):
+            self.assertNotIn(x, text + page)
+        self.assertIn("ALERT-CONTEXT", notify.render("t", "ALERT-CONTEXT", None, [])[0])
+
     def test_html_escaped(self):
         _, page = notify.render("t", "<script>", {"summary": "<b>", "solution": [{"step": "s", "command": "kubectl delete pod x"}, "x"]}, [])
         self.assertNotIn("<script>", page)
