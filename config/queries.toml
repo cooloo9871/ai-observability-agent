@@ -1,0 +1,113 @@
+# 查詢範本：依「對象類型」執行，不寫死任何服務名稱。
+# $namespace、$pod 等會換成告警的 label；告警沒有該 label 時，自動跳過那條查詢。
+# 要支援新的資料來源或指標，在這裡加一段即可，不需要改程式。
+
+# 共用的 error 判斷條件，在 log 查詢中用 $ERRORS 引用
+errors = '''(level:~"(?i)^(error|err|fatal|critical|panic)$" or (level:"" !"level=info" !"level=warn" !"level=debug" _msg:(contains_any(ERROR,FATAL,CRITICAL,PANIC,Traceback,Exception) or "level=error" or "level=fatal" or "[error]" or "[crit]" or ~"^[EF][0-9]{4} ")))'''
+
+# ---------- Pod ----------
+[[metrics.pod]]
+title = "記憶體用量（bytes，目前）"
+query = '''sum by (container) (container_memory_working_set_bytes{namespace="$namespace", pod="$pod", container!=""})'''
+[[metrics.pod]]
+title = "記憶體用量（bytes，1 小時最高）"
+query = '''max by (container) (max_over_time(container_memory_working_set_bytes{namespace="$namespace", pod="$pod", container!=""}[1h]))'''
+[[metrics.pod]]
+title = "CPU 用量（核心，5 分鐘平均）"
+query = '''sum by (container) (rate(container_cpu_usage_seconds_total{namespace="$namespace", pod="$pod", container!=""}[5m]))'''
+[[metrics.pod]]
+title = "1 小時內重啟次數"
+query = '''sum by (container) (increase(kube_pod_container_status_restarts_total{namespace="$namespace", pod="$pod"}[1h]))'''
+[[logs.pod]]
+title = "錯誤類型統計（60 分鐘）"
+query = '''kubernetes.pod_namespace:="$namespace" kubernetes.pod_name:="$pod" $ERRORS | collapse_nums | stats by (_msg) count() n | sort by (n desc) limit 10'''
+minutes = 60
+[[logs.pod]]
+title = "最後 40 筆 log"
+query = '''kubernetes.pod_namespace:="$namespace" kubernetes.pod_name:="$pod" | sort by (_time desc) limit 40'''
+minutes = 60
+limit = 40
+
+# ---------- Deployment / StatefulSet / DaemonSet / Job ----------
+[[metrics.workload]]
+title = "各 Pod 1 小時內重啟次數"
+query = '''sum by (pod) (increase(kube_pod_container_status_restarts_total{namespace="$namespace", pod=~"$workload-.*"}[1h])) > 0'''
+[[metrics.workload]]
+title = "各 Pod 記憶體用量（bytes）"
+query = '''sum by (pod) (container_memory_working_set_bytes{namespace="$namespace", pod=~"$workload-.*", container!=""})'''
+[[logs.workload]]
+title = "錯誤類型統計（60 分鐘）"
+query = '''kubernetes.pod_namespace:="$namespace" kubernetes.pod_name:~"^$workload-" $ERRORS | collapse_nums | stats by (_msg) count() n | sort by (n desc) limit 10'''
+minutes = 60
+[[logs.workload]]
+title = "最後 30 筆 log"
+query = '''kubernetes.pod_namespace:="$namespace" kubernetes.pod_name:~"^$workload-" | sort by (_time desc) limit 30'''
+minutes = 60
+
+# ---------- 依 container 彙總的告警（例如 log 錯誤暴增）----------
+[[metrics.container]]
+title = "每 5 分鐘 error 筆數：目前 / 1 天平均"
+query = '''label_set(log_errors:count5m{namespace="$namespace", container="$container"}, "t", "now") or label_set(avg_over_time(log_errors:count5m{namespace="$namespace", container="$container"}[1d]), "t", "avg1d")'''
+[[metrics.container]]
+title = "1 小時內重啟次數"
+query = '''sum by (pod) (increase(kube_pod_container_status_restarts_total{namespace="$namespace", container="$container"}[1h])) > 0'''
+[[logs.container]]
+title = "錯誤類型統計（15 分鐘）"
+query = '''kubernetes.pod_namespace:="$namespace" kubernetes.container_name:="$container" $ERRORS | collapse_nums | stats by (_msg) count() n | sort by (n desc) limit 15'''
+[[logs.container]]
+title = "最近 30 筆 error"
+query = '''kubernetes.pod_namespace:="$namespace" kubernetes.container_name:="$container" $ERRORS | sort by (_time desc) limit 30'''
+
+# ---------- Service（例如 metrics 抓不到）----------
+[[metrics.service]]
+title = "metrics 抓取狀態（1 正常、0 失敗）"
+query = '''up{namespace="$namespace", service="$service"}'''
+[[logs.service]]
+title = "同 namespace 的錯誤類型統計（30 分鐘）"
+query = '''kubernetes.pod_namespace:="$namespace" $ERRORS | collapse_nums | stats by (kubernetes.container_name, _msg) count() n | sort by (n desc) limit 10'''
+minutes = 30
+
+# ---------- 節點 ----------
+[[metrics.node]]
+title = "記憶體使用率（%）"
+query = '''100 * (1 - node_memory_MemAvailable_bytes{instance=~"$node_ip:.*"} / node_memory_MemTotal_bytes{instance=~"$node_ip:.*"})'''
+[[metrics.node]]
+title = "CPU 使用率（%，5 分鐘平均）"
+query = '''100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{instance=~"$node_ip:.*", mode="idle"}[5m])))'''
+[[metrics.node]]
+title = "磁碟剩餘空間（%）"
+query = '''100 * node_filesystem_avail_bytes{instance=~"$node_ip:.*", fstype!~"tmpfs|overlay|squashfs"} / node_filesystem_size_bytes{instance=~"$node_ip:.*", fstype!~"tmpfs|overlay|squashfs"}'''
+[[metrics.node]]
+title = "該節點記憶體用量前 8 名的 Pod（bytes）"
+query = '''topk(8, sum by (namespace, pod) (container_memory_working_set_bytes{container!=""} * on (namespace, pod) group_left(node) max by (namespace, pod, node) (kube_pod_info{node="$node"})))'''
+[[metrics.node]]
+title = "該節點 CPU 用量前 8 名的 Pod（核心）"
+query = '''topk(8, sum by (namespace, pod) (rate(container_cpu_usage_seconds_total{container!=""}[5m]) * on (namespace, pod) group_left(node) max by (namespace, pod, node) (kube_pod_info{node="$node"})))'''
+[[metrics.node]]
+title = "該節點上未就緒的 Pod"
+query = '''max by (namespace, pod) (kube_pod_info{node="$node"}) * on (namespace, pod) group_left() max by (namespace, pod) (kube_pod_status_ready{condition="false"} == 1) unless on (namespace, pod) (kube_pod_status_phase{phase="Succeeded"} == 1)'''
+
+# ---------- PVC ----------
+[[metrics.pvc]]
+title = "剩餘空間（%）"
+query = '''100 * kubelet_volume_stats_available_bytes{namespace="$namespace", persistentvolumeclaim="$persistentvolumeclaim"} / kubelet_volume_stats_capacity_bytes{namespace="$namespace", persistentvolumeclaim="$persistentvolumeclaim"}'''
+
+# ---------- 只有 namespace 時 ----------
+[[logs.namespace]]
+title = "錯誤類型統計（30 分鐘）"
+query = '''kubernetes.pod_namespace:="$namespace" $ERRORS | collapse_nums | stats by (kubernetes.container_name, _msg) count() n | sort by (n desc) limit 15'''
+minutes = 30
+
+# ---------- 巡檢：有結果就代表異常；用來補抓告警規則還沒觸發的問題 ----------
+[[patrol]]
+title = "1 小時內重啟過的 container（次數）"
+query = '''sum by (namespace, pod, container) (increase(kube_pod_container_status_restarts_total[1h])) >= 1'''
+[[patrol]]
+title = "超過 15 分鐘仍未就緒的 Pod"
+query = '''max by (namespace, pod) (min_over_time(kube_pod_status_ready{condition="false"}[15m]) == 1) unless on (namespace, pod) (kube_pod_status_phase{phase="Succeeded"} == 1)'''
+[[patrol]]
+title = "依目前趨勢，3 天內磁碟會滿的節點（預估剩餘 bytes）"
+query = '''predict_linear(node_filesystem_avail_bytes{mountpoint="/", fstype!~"tmpfs|overlay"}[12h], 3 * 86400) < 0'''
+[[patrol]]
+title = "error log 明顯高於平常（每 5 分鐘筆數）"
+query = '''log_errors:count5m > 20 and log_errors:count5m > 2 * avg_over_time(log_errors:count5m[1d])'''

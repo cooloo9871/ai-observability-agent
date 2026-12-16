@@ -1,0 +1,24 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: monitoring
+resources:
+  - deploy/rbac.yaml
+  - deploy/deployment.yaml
+configMapGenerator:
+  - name: ai-agent-code
+    files:
+      - agent/main.py
+      - agent/settings.py
+      - agent/clients.py
+      - agent/k8s.py
+      - agent/collect.py
+      - agent/analyze.py
+      - agent/notify.py
+      - agent/mask.py
+  - name: ai-agent-config
+    files:
+      - config/queries.toml
+      - config/knowledge.md
+  - name: ai-agent-settings
+    envs:
+      - config/settings.env

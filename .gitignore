@@ -1,0 +1,5 @@
+config/settings.env
+__pycache__/
+*.pyc
+.playwright-mcp/
+*.local.yaml

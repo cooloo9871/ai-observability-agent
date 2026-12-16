@@ -1,0 +1,17 @@
+# 每分鐘統計各 container 最近 5 分鐘的 error log 筆數，寫成 metrics 供告警比較
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: log-error-recording
+  namespace: monitoring
+  labels:
+    datasource: vlogs            # 由 vmalert-logs 執行，原本的 vmalert 會略過
+spec:
+  groups:
+    - name: logs.errors
+      type: vlogs
+      interval: 1m
+      rules:
+        - record: log_errors:count5m
+          expr: |
+            _time:5m (level:~"(?i)^(error|err|fatal|critical|panic)$" or (level:"" !"level=info" !"level=warn" !"level=debug" _msg:(contains_any(ERROR,FATAL,CRITICAL,PANIC,Traceback,Exception) or "level=error" or "level=fatal" or "[error]" or "[crit]" or ~"^[EF][0-9]{4} "))) | format "<kubernetes.pod_namespace>" as namespace | format "<kubernetes.container_name>" as container | stats by (namespace, container) count() as errors

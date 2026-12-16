@@ -1,0 +1,41 @@
+"""所有設定都來自環境變數，密碼與 API key 來自掛載的 Secret 檔案。"""
+import os
+
+
+def _file(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _int(name, default):
+    return int(os.environ.get(name) or default)
+
+
+VM_URL = os.environ.get("VM_URL", "http://vmsingle-vmsingle.monitoring.svc:8428").rstrip("/")
+VL_URL = os.environ.get("VL_URL", "http://vlsingle-vlsingle.monitoring.svc:9428").rstrip("/")
+
+LLM_URL = os.environ.get("LLM_URL", "").rstrip("/")
+LLM_MODEL = os.environ.get("LLM_MODEL", "")
+LLM_API_KEY = _file(os.environ.get("LLM_API_KEY_FILE", "/secrets/llm/api-key"))
+LLM_TIMEOUT = _int("LLM_TIMEOUT", 90)
+LLM_MAX_TOKENS = _int("LLM_MAX_TOKENS", 4096)           # 避免模型偶爾生成停不下來
+MAX_TOOL_ROUNDS = _int("MAX_TOOL_ROUNDS", 5)
+ANALYSIS_BUDGET = _int("ANALYSIS_BUDGET", 300)
+
+SMTP_HOST = os.environ.get("SMTP_HOST", "smtp.gmail.com")
+SMTP_PORT = _int("SMTP_PORT", 587)
+SMTP_USER = os.environ.get("SMTP_USER", "")
+SMTP_PASSWORD = _file(os.environ.get("SMTP_PASSWORD_FILE", "/secrets/smtp/password"))
+MAIL_TO = [x.strip() for x in os.environ.get("MAIL_TO", "").split(",") if x.strip()]
+
+DEDUPE_SECONDS = _int("DEDUPE_SECONDS", 3600)
+PATROL_INTERVAL = _int("PATROL_INTERVAL", 3600)          # 0 = 關閉巡檢
+PATROL_REPEAT_SECONDS = _int("PATROL_REPEAT_SECONDS", 86400)
+EXCLUDE_NAMESPACES = {x.strip() for x in os.environ.get("EXCLUDE_NAMESPACES", "").split(",") if x.strip()}
+
+QUERIES_FILE = os.environ.get("QUERIES_FILE", "/config/queries.toml")
+KNOWLEDGE_FILE = os.environ.get("KNOWLEDGE_FILE", "/config/knowledge.md")
+PORT = _int("PORT", 8080)

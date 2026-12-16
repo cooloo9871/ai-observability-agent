@@ -1,0 +1,21 @@
+# 專門查詢 VictoriaLogs 的 vmalert
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMAlert
+metadata:
+  name: vmalert-logs
+  namespace: monitoring
+spec:
+  replicaCount: 1
+  evaluationInterval: "1m"
+  ruleSelector:
+    matchLabels:
+      datasource: vlogs
+  ruleNamespaceSelector: {}
+  datasource:
+    url: "http://vlsingle-vlsingle.monitoring.svc:9428"
+  remoteWrite:
+    url: "http://vmsingle-vmsingle.monitoring.svc:8428"
+  remoteRead:
+    url: "http://vmsingle-vmsingle.monitoring.svc:8428"
+  notifier:
+    url: "http://vmalertmanager-vmalertmanager.monitoring.svc:9093"

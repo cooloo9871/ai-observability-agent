@@ -1,0 +1,82 @@
+# AI Observability Agent
+
+在 VictoriaMetrics + VictoriaLogs 上運行的通用型 AI 值班工程師。收到告警後自動查詢 metrics、log 與 Kubernetes 狀態，交給 LLM 找出根本原因，再把分析寄到信箱；另外每小時主動巡檢一次。
+
+```
+VMAlert ─▶ Alertmanager ─┬─▶ Gmail（原始告警，不受 agent 影響）
+                         └─▶ ai-agent ◀── 每小時巡檢
+                                │ 1. 依告警 label 執行查詢範本
+                                │ 2. LLM 視情況用唯讀工具繼續追查
+                                ▼
+                              Gmail（[AI 分析] 現象、原因、證據、建議指令）
+```
+
+## 特性
+
+- **通用**：程式和規則都不寫死服務名稱，新服務部署後自動納入監控。
+- **唯讀**：RBAC 只有 `get`、`list`，不含 Secret 與 ConfigMap，不會修改叢集。
+- **遮罩**：密碼、token、私鑰、email 在送給 LLM 和寄信前會先遮罩（以樣式比對，無法保證涵蓋所有格式）。
+- **可降級**：LLM 失敗時改寄查到的原始資料；agent 故障時原始告警信仍照常寄出。
+- **無需 build image**：只用 Python 標準函式庫，程式以 ConfigMap 掛載。
+
+## 目錄
+
+| 路徑 | 內容 |
+|---|---|
+| `agent/` | 程式 |
+| `config/queries.toml` | 各類對象的查詢範本與巡檢項目 |
+| `config/knowledge.md` | 給 AI 的環境說明，例如已知的正常現象 |
+| `deploy/` | RBAC、Deployment、Service、NetworkPolicy |
+| `alerting/` | 通用告警規則、log 統計規則、Alertmanager 路由 |
+| `tests/` | 單元測試與故障測試服務 |
+| `scripts/check_queries.py` | 對實際環境驗證所有查詢 |
+
+## 部署
+
+需求：VictoriaMetrics Operator、VMSingle、VLSingle、VLAgent、VMAlertmanager、kube-state-metrics、node-exporter，以及支援 tool calling 的 OpenAI 相容 API。
+
+```bash
+# 1. Secret
+read -rsp 'LLM API key: ' K && echo
+kubectl -n monitoring create secret generic ai-agent-llm --from-literal=api-key="$K"; unset K
+# Gmail 應用程式密碼沿用 alertmanager-gmail-auth（key: password）
+
+# 2. 設定
+cp config/settings.env.example config/settings.env    # 填入 LLM 網址、模型、信箱
+
+# 3. 部署 agent
+kubectl apply -k .
+kubectl -n monitoring logs deploy/ai-agent
+
+# 4. 告警規則與路由（先把 vmalertmanagerconfig.yaml 的 your.email@gmail.com 換成實際信箱）
+kubectl apply -f alerting/
+```
+
+`alerting/vmalert.yaml` 會取代既有的 `vmalert`，讓它略過帶有 `datasource: vlogs` label 的規則；那些規則由 `vmalert-logs` 執行。
+
+## 測試
+
+```bash
+python3 -m unittest discover -s tests
+
+kubectl apply -f tests/faulty-apps.yaml     # 四種故障，數分鐘內會收到分析信
+kubectl delete -f tests/faulty-apps.yaml
+```
+
+## 調整
+
+| 想做的事 | 修改 |
+|---|---|
+| 不監控某些 namespace | `settings.env` 的 `EXCLUDE_NAMESPACES`（只影響 agent，原始告警信仍會寄出） |
+| 更換巡檢頻率，或關閉巡檢 | `PATROL_INTERVAL`（秒，0 為關閉） |
+| 支援新的指標或 log 查詢 | `config/queries.toml` |
+| 告訴 AI 某些現象是正常的 | `config/knowledge.md` |
+
+改完執行 `kubectl apply -k .`，Pod 會自動更新。
+
+## 已知限制
+
+- 刻意縮到 0 的服務不算異常，重要服務請另外加 `absent(up{...})` 規則。
+- 去重紀錄存在記憶體中，重啟後會清空，因此只能執行一個副本。
+- 同一 namespace 的同類告警，預設 1 小時內只分析一次。
+- AI 的結論可能有誤，執行建議指令前請先確認。

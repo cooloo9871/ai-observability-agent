@@ -1,0 +1,207 @@
+"""第一段：依告警的 label 判斷對象類型，執行固定的查詢範本。不認識任何特定服務。"""
+import re
+import tomllib
+
+import clients
+import k8s
+import settings
+
+SAFE = re.compile(r"^[\w.:/-]{1,253}$")
+WORKLOADS = ("deployment", "statefulset", "daemonset")
+
+
+def load_queries():
+    with open(settings.QUERIES_FILE, "rb") as f:
+        return tomllib.load(f)
+
+
+def render(template, values):
+    """把 $name 換成值；缺少任何一個值就回傳 None（跳過這條查詢）。"""
+    missing = []
+
+    def sub(m):
+        v = values.get(m.group(1))
+        if not v:
+            missing.append(m.group(1))
+            return ""
+        return v
+    out = re.sub(r"\$([a-z_]+)", sub, template)
+    return None if missing else out
+
+
+def target_of(labels):
+    """label -> (對象類型, 查詢用的值)。順序代表優先權，越具體越前面。"""
+    v = {k: x for k, x in labels.items() if SAFE.match(x or "")}
+    if v.get("persistentvolumeclaim"):
+        return "pvc", v
+    for k in WORKLOADS:
+        if v.get(k):
+            return "workload", {**v, "workload": v[k], "workload_kind": k}
+    if v.get("job_name"):
+        return "workload", {**v, "workload": v["job_name"], "workload_kind": "job"}
+    if v.get("pod") and labels.get("alert_target") != "node":
+        return "pod", v
+    if v.get("node") or labels.get("alert_target") == "node":
+        return "node", v
+    if v.get("container") and v.get("namespace"):
+        return "container", v
+    if v.get("service") and v.get("namespace"):
+        return "service", v
+    if v.get("namespace"):
+        return "namespace", v
+    return "generic", v
+
+
+def fmt_metrics(rows, limit=20):
+    drop = {"__name__", "cluster", "prometheus", "endpoint", "uid", "id", "name", "image"}
+    out = []
+    for labels, value in rows[:limit]:
+        tag = ",".join(f"{k}={x}" for k, x in sorted(labels.items()) if k not in drop)
+        out.append(f"{{{tag}}} {value:.6g}")
+    if len(rows) > limit:
+        out.append(f"…另有 {len(rows) - limit} 筆")
+    return "\n".join(out) or "（無資料）"
+
+
+def fmt_logs(rows, limit=9000):
+    skip = {"_time", "_msg", "_stream", "_stream_id"}
+    out = []
+    for r in rows:
+        head = " ".join(x for x in (r.get("_time", ""), r.get("kubernetes.pod_name", ""), r.get("level", "")) if x)
+        extra = " ".join(f"{k}={v}" for k, v in r.items()
+                         if k not in skip and k != "level" and not k.startswith("kubernetes."))
+        out.append(f"{head} {r.get('_msg', '')[:500]} {extra[:300]}".strip())
+    text = "\n".join(out)
+    return (text[:limit] + "…（已截斷）" if len(text) > limit else text) or "（無資料）"
+
+
+def _try(sections, title, fn):
+    try:
+        text = fn()
+    except Exception as e:  # 單一查詢失敗不可中斷整個分析
+        text = f"查詢失敗: {e}"
+    if text:
+        sections.append((title, text))
+
+
+def _pods_text(pods):
+    bad = [p for p in pods if k8s.unhealthy(p)]
+    good = [p for p in pods if not k8s.unhealthy(p)]
+    shown = bad[:6] + good[:max(0, 4 - len(bad))]
+    return f"共 {len(pods)} 個 Pod，異常 {len(bad)} 個\n" + "\n".join(k8s.pod_line(p) for p in shown)
+
+
+def _workload_text(kind, ns, name):
+    obj = k8s.fetch(kind, ns, name)
+    sel = k8s.selector_text(obj["spec"].get("selector", {}).get("matchLabels"))
+    text = f"{kind}/{name} status={k8s.dump(obj.get('status', {}), 1500)} replicas={obj['spec'].get('replicas')}"
+    if sel:
+        text += "\n" + _pods_text(k8s.fetch("pod", ns, selector=sel))
+        if kind == "deployment":
+            rs = sorted(k8s.fetch("replicaset", ns, selector=sel),
+                        key=lambda r: r["metadata"]["creationTimestamp"], reverse=True)[:3]
+            for r in rs:
+                images = [c["image"] for c in r["spec"]["template"]["spec"]["containers"]]
+                text += (f"\n版本 {r['metadata']['name']} 建立於 {r['metadata']['creationTimestamp']} "
+                         f"replicas={r['spec'].get('replicas')} images={images}")
+    return text
+
+
+def owner_of(pod, ns):
+    """Pod -> (kind, name)，ReplicaSet 會再往上找到 Deployment。"""
+    refs = pod["metadata"].get("ownerReferences") or []
+    if not refs:
+        return None
+    kind, name = refs[0]["kind"].lower(), refs[0]["name"]
+    if kind == "replicaset":
+        up = k8s.fetch("replicaset", ns, name)["metadata"].get("ownerReferences") or []
+        if up:
+            return up[0]["kind"].lower(), up[0]["name"]
+    return kind, name
+
+
+def k8s_sections(kind, v):
+    out, ns = [], v.get("namespace")
+    if kind == "pod":
+        found = {}
+
+        def pod():
+            found["pod"] = k8s.fetch("pod", ns, v["pod"])
+            return k8s.pod_line(found["pod"])
+        _try(out, "Pod 狀態", pod)
+        names = [v["pod"]]
+
+        def owner():
+            o = owner_of(found["pod"], ns) if found else None
+            if not o or o[0] not in WORKLOADS:
+                return ""
+            names.append(o[1])
+            return _workload_text(o[0], ns, o[1])
+        _try(out, "所屬工作負載", owner)
+        _try(out, "K8s Events", lambda: "\n".join(k8s.events(ns, names)) or "（無事件）")
+    elif kind == "workload":
+        _try(out, "工作負載狀態", lambda: _workload_text(v["workload_kind"], ns, v["workload"]))
+        _try(out, "K8s Events", lambda: "\n".join(k8s.events(ns, [v["workload"]])) or "（無事件）")
+    elif kind == "node":
+        _try(out, "節點狀態", lambda: k8s.dump(
+            {k: x for k, x in k8s.fetch("node", name=v["node"])["status"].items()
+             if k in ("conditions", "allocatable", "capacity", "nodeInfo")}, 4000))
+        _try(out, "節點 Events", lambda: "\n".join(k8s.events(None, [v["node"]])) or "（無事件）")
+    elif kind == "pvc":
+        _try(out, "PVC 狀態", lambda: k8s.dump(k8s.fetch("persistentvolumeclaim", ns, v["persistentvolumeclaim"]), 3000))
+        _try(out, "K8s Events", lambda: "\n".join(k8s.events(ns, [v["persistentvolumeclaim"]])) or "（無事件）")
+    elif kind == "service":
+        def service():
+            svc = k8s.fetch("service", ns, v["service"])
+            sel = svc["spec"].get("selector") or {}
+            text = f"service/{v['service']} selector={sel}"
+            for wk in WORKLOADS:
+                for w in k8s.fetch(wk, ns):
+                    tl = w["spec"]["template"]["metadata"].get("labels") or {}
+                    if sel and all(tl.get(a) == b for a, b in sel.items()):
+                        name = w["metadata"]["name"]
+                        text += "\n" + _workload_text(wk, ns, name)
+                        text += "\nEvents:\n" + ("\n".join(k8s.events(ns, [name])) or "（無事件）")
+            return text
+        _try(out, "Service 與後端工作負載", service)
+    elif kind in ("container", "namespace"):
+        def pods():
+            items = k8s.fetch("pod", ns)
+            if kind == "container":
+                items = [p for p in items if any(c["name"] == v["container"] for c in p["spec"]["containers"])]
+            return _pods_text(items)
+        _try(out, "相關 Pod", pods)
+    return out
+
+
+def node_from_instance(v):
+    """node-exporter 的告警只有 instance=IP:port，換算成節點名稱。"""
+    if v.get("node") or not v.get("instance"):
+        return v
+    ip = v["instance"].split(":")[0]
+    for labels, _ in clients.query_metrics(f'kube_node_info{{internal_ip="{ip}"}}'):
+        return {**v, "node": labels.get("node", "")}
+    return v
+
+
+def collect(alert, queries):
+    """回傳 [(標題, 內容)]。"""
+    kind, v = target_of(alert.get("labels", {}))
+    if kind == "node":
+        try:
+            v = node_from_instance(v)
+        except Exception:
+            pass
+        if v.get("node"):
+            v = {**v, "node_ip": v.get("instance", "").split(":")[0]}
+    out = k8s_sections(kind, v)
+    for q in queries.get("metrics", {}).get(kind, []):
+        promql = render(q["query"], v)
+        if promql:
+            _try(out, "指標｜" + q["title"], lambda p=promql: fmt_metrics(clients.query_metrics(p)))
+    for q in queries.get("logs", {}).get(kind, []):
+        logsql = render(q["query"].replace("$ERRORS", queries["errors"]), v)
+        if logsql:
+            _try(out, "Log｜" + q["title"],
+                 lambda p=logsql, q=q: fmt_logs(clients.query_logs(p, q.get("minutes", 15), q.get("limit", 30))))
+    return kind, out

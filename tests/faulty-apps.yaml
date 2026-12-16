@@ -1,0 +1,89 @@
+# 四個不同類型的故障，用來驗證 agent 的通用性。測試後刪除：kubectl delete -f tests/faulty-apps.yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ai-agent-test
+---
+# 1. 真正原因在別的服務：order-api 連不到 mysql，mysql 因 PVC 無法建立而 Pending
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: order-api, namespace: ai-agent-test }
+spec:
+  selector: { matchLabels: { app: order-api } }
+  template:
+    metadata: { labels: { app: order-api } }
+    spec:
+      containers:
+        - name: order-api
+          image: busybox:1.36
+          command: ["sh", "-c", "echo 'INFO order-api starting'; sleep 3; echo 'ERROR failed to connect to mysql.ai-agent-test.svc:3306 user=order password=Test1234: connection refused'; exit 1"]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: mysql, namespace: ai-agent-test }
+spec:
+  selector: { app: mysql }
+  ports: [{ port: 3306 }]
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: mysql-data, namespace: ai-agent-test }
+spec:
+  storageClassName: fast-ssd          # 不存在的 StorageClass
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: 1Gi } }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: mysql, namespace: ai-agent-test }
+spec:
+  serviceName: mysql
+  selector: { matchLabels: { app: mysql } }
+  template:
+    metadata: { labels: { app: mysql } }
+    spec:
+      containers:
+        - { name: mysql, image: "busybox:1.36", command: ["sleep", "infinity"], volumeMounts: [{ name: data, mountPath: /data }] }
+      volumes:
+        - { name: data, persistentVolumeClaim: { claimName: mysql-data } }
+---
+# 2. 記憶體不足
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: report-job, namespace: ai-agent-test }
+spec:
+  selector: { matchLabels: { app: report-job } }
+  template:
+    metadata: { labels: { app: report-job } }
+    spec:
+      containers:
+        - name: report-job
+          image: busybox:1.36
+          command: ["sh", "-c", "echo 'INFO loading report data'; sleep 20; tail /dev/zero"]
+          resources: { limits: { memory: 64Mi }, requests: { memory: 16Mi } }
+---
+# 3. 映像檔錯誤
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: web-front, namespace: ai-agent-test }
+spec:
+  selector: { matchLabels: { app: web-front } }
+  template:
+    metadata: { labels: { app: web-front } }
+    spec:
+      containers:
+        - { name: web-front, image: "docker.io/library/nginx:1.99-notexist" }
+---
+# 4. Pod 正常執行，但 error log 暴增
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: pay-worker, namespace: ai-agent-test }
+spec:
+  selector: { matchLabels: { app: pay-worker } }
+  template:
+    metadata: { labels: { app: pay-worker } }
+    spec:
+      containers:
+        - name: pay-worker
+          image: busybox:1.36
+          command: ["sh", "-c", "i=0; while true; do i=$((i+1)); echo \"{\\\"level\\\":\\\"error\\\",\\\"msg\\\":\\\"payment gateway timeout after 30s url=https://pay.example.com/v1/charge order=$i\\\"}\"; sleep 1; done"]

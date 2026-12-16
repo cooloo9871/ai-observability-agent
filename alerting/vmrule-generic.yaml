@@ -1,0 +1,149 @@
+# 通用告警規則：涵蓋所有 namespace，新服務部署後自動納入
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: generic-alerts
+  namespace: monitoring
+spec:
+  groups:
+    - name: generic.pod
+      interval: 30s
+      rules:
+        - alert: PodCrashLooping
+          expr: |
+            max by (namespace, pod, container) (max_over_time(kube_pod_container_status_waiting_reason{reason="CrashLoopBackOff"}[5m])) == 1
+          for: 2m
+          labels: { severity: critical }
+          annotations:
+            summary: "Pod 一直重啟"
+            description: "{{ $labels.namespace }}/{{ $labels.pod }} 的 {{ $labels.container }} 持續重啟失敗"
+        - alert: PodOOMKilled
+          expr: |
+            (sum by (namespace, pod, container) (increase(kube_pod_container_status_restarts_total[10m])) > 0)
+            and on (namespace, pod, container)
+            (max by (namespace, pod, container) (kube_pod_container_status_last_terminated_reason{reason="OOMKilled"}) == 1)
+          labels: { severity: warning }
+          annotations:
+            summary: "Container 因記憶體不足被終止"
+            description: "{{ $labels.namespace }}/{{ $labels.pod }} 的 {{ $labels.container }} 超過記憶體上限"
+        - alert: PodCannotStart
+          expr: |
+            max by (namespace, pod, container, reason) (max_over_time(kube_pod_container_status_waiting_reason{reason=~"ImagePullBackOff|ErrImagePull|InvalidImageName|CreateContainerConfigError|CreateContainerError|RunContainerError"}[5m])) == 1
+          for: 2m
+          labels: { severity: critical }
+          annotations:
+            summary: "Pod 無法啟動（{{ $labels.reason }}）"
+            description: "{{ $labels.namespace }}/{{ $labels.pod }} 的 {{ $labels.container }} 無法啟動"
+        - alert: PodPendingTooLong
+          expr: |
+            max by (namespace, pod) (kube_pod_status_phase{phase="Pending"}) == 1
+            unless on (namespace, pod) max by (namespace, pod) (max_over_time(kube_pod_container_status_waiting_reason{reason!~"ContainerCreating|PodInitializing"}[5m]))
+          for: 10m
+          labels: { severity: warning }
+          annotations:
+            summary: "Pod 超過 10 分鐘無法執行"
+            description: "{{ $labels.namespace }}/{{ $labels.pod }} 持續處於 Pending"
+    - name: generic.workload
+      interval: 30s
+      rules:
+        - alert: DeploymentReplicasUnavailable
+          expr: |
+            max by (namespace, deployment) (kube_deployment_spec_replicas) > max by (namespace, deployment) (kube_deployment_status_replicas_available)
+          for: 10m
+          labels: { severity: warning }
+          annotations:
+            summary: "Deployment 可用副本不足"
+            description: "{{ $labels.namespace }}/{{ $labels.deployment }} 超過 10 分鐘副本不足"
+        - alert: StatefulSetReplicasNotReady
+          expr: |
+            max by (namespace, statefulset) (kube_statefulset_replicas) > max by (namespace, statefulset) (kube_statefulset_status_replicas_ready)
+          for: 10m
+          labels: { severity: warning }
+          annotations:
+            summary: "StatefulSet 可用副本不足"
+            description: "{{ $labels.namespace }}/{{ $labels.statefulset }} 超過 10 分鐘副本不足"
+        - alert: DaemonSetNotReady
+          expr: |
+            max by (namespace, daemonset) (kube_daemonset_status_desired_number_scheduled) > max by (namespace, daemonset) (kube_daemonset_status_number_ready)
+          for: 10m
+          labels: { severity: warning }
+          annotations:
+            summary: "DaemonSet 有節點未就緒"
+            description: "{{ $labels.namespace }}/{{ $labels.daemonset }} 超過 10 分鐘未在所有節點就緒"
+        - alert: JobFailed
+          expr: |
+            max by (namespace, job_name) (kube_job_status_failed) > 0
+            and on (namespace, job_name) (time() - max by (namespace, job_name) (kube_job_status_start_time) < 3600)
+            and on (namespace, job_name) (max by (namespace, job_name) (kube_job_failed{condition="true"}) == 1)
+          labels: { severity: warning }
+          annotations:
+            summary: "Job 執行失敗"
+            description: "{{ $labels.namespace }}/{{ $labels.job_name }} 執行失敗"
+    - name: generic.node
+      interval: 30s
+      rules:
+        - alert: NodeNotReady
+          expr: max by (node) (kube_node_status_condition{condition="Ready", status="true"}) == 0
+          for: 2m
+          labels: { severity: critical, alert_target: node }
+          annotations:
+            summary: "節點未就緒"
+            description: "節點 {{ $labels.node }} 超過 2 分鐘 NotReady"
+        - alert: NodeMemoryHigh
+          expr: max by (instance) (100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) > 90
+          for: 10m
+          labels: { severity: warning, alert_target: node }
+          annotations:
+            summary: "節點記憶體使用率超過 90%"
+            description: "{{ $labels.instance }} 記憶體使用率 {{ $value | printf \"%.1f\" }}%"
+        - alert: NodeCPUHigh
+          expr: 100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m]))) > 90
+          for: 15m
+          labels: { severity: warning, alert_target: node }
+          annotations:
+            summary: "節點 CPU 使用率超過 90%"
+            description: "{{ $labels.instance }} CPU 使用率 {{ $value | printf \"%.1f\" }}%"
+        - alert: NodeDiskLow
+          expr: |
+            min by (instance, mountpoint) (100 * node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs"}) < 20
+          for: 5m
+          labels: { severity: warning, alert_target: node }
+          annotations:
+            summary: "節點磁碟剩餘不到 20%"
+            description: "{{ $labels.instance }} 的 {{ $labels.mountpoint }} 剩餘 {{ $value | printf \"%.1f\" }}%，低於 15% 可能開始驅逐 Pod"
+    - name: generic.storage
+      interval: 1m
+      rules:
+        - alert: PVCAlmostFull
+          expr: |
+            min by (namespace, persistentvolumeclaim) (100 * kubelet_volume_stats_available_bytes / kubelet_volume_stats_capacity_bytes) < 15
+          for: 5m
+          labels: { severity: warning }
+          annotations:
+            summary: "PVC 剩餘空間不到 15%"
+            description: "{{ $labels.namespace }}/{{ $labels.persistentvolumeclaim }} 剩餘 {{ $value | printf \"%.1f\" }}%"
+    - name: generic.target
+      interval: 30s
+      rules:
+        - alert: TargetDown
+          expr: min by (job, namespace, service, instance) (up) == 0
+          for: 5m
+          labels: { severity: warning }
+          annotations:
+            summary: "metrics 抓取失敗"
+            description: "{{ $labels.job }}（{{ $labels.instance }}）超過 5 分鐘抓不到 metrics"
+    - name: generic.logs
+      interval: 1m
+      rules:
+        # 和過去一天的平均比較，固定會出現的錯誤不會一直觸發
+        # 最後一行：統計資料累積滿 30 分鐘後才開始判斷，避免剛啟用時誤報
+        - alert: LogErrorSpike
+          expr: |
+            log_errors:count5m > 50
+            and log_errors:count5m > 3 * (avg_over_time(log_errors:count5m[1d] offset 10m) default 0)
+            and on () (count(log_errors:count5m offset 30m) > 0)
+          for: 2m
+          labels: { severity: warning }
+          annotations:
+            summary: "error log 突然增加"
+            description: "{{ $labels.namespace }} 的 {{ $labels.container }} 在 5 分鐘內出現 {{ $value }} 筆 error"

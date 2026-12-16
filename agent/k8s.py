@@ -1,0 +1,105 @@
+"""讀取 Kubernetes 物件並精簡成適合給 LLM 看的內容。不支援 Secret 與 ConfigMap。"""
+import json
+
+import clients
+
+KINDS = {
+    "pod": ("/api/v1", "pods"), "node": ("/api/v1", "nodes"), "service": ("/api/v1", "services"),
+    "persistentvolumeclaim": ("/api/v1", "persistentvolumeclaims"),
+    "persistentvolume": ("/api/v1", "persistentvolumes"),
+    "namespace": ("/api/v1", "namespaces"), "event": ("/api/v1", "events"),
+    "deployment": ("/apis/apps/v1", "deployments"), "replicaset": ("/apis/apps/v1", "replicasets"),
+    "statefulset": ("/apis/apps/v1", "statefulsets"), "daemonset": ("/apis/apps/v1", "daemonsets"),
+    "job": ("/apis/batch/v1", "jobs"), "cronjob": ("/apis/batch/v1", "cronjobs"),
+    "horizontalpodautoscaler": ("/apis/autoscaling/v2", "horizontalpodautoscalers"),
+    "endpointslice": ("/apis/discovery.k8s.io/v1", "endpointslices"),
+    "networkpolicy": ("/apis/networking.k8s.io/v1", "networkpolicies"),
+    "ingress": ("/apis/networking.k8s.io/v1", "ingresses"),
+    "storageclass": ("/apis/storage.k8s.io/v1", "storageclasses"),
+}
+CLUSTER_SCOPED = {"node", "persistentvolume", "namespace", "storageclass"}
+
+
+def fetch(kind, namespace=None, name=None, selector=None):
+    if kind not in KINDS:
+        raise clients.QueryError(f"不支援的 kind: {kind}，可用: {', '.join(sorted(KINDS))}")
+    base, plural = KINDS[kind]
+    path = base
+    if namespace and kind not in CLUSTER_SCOPED:
+        path += f"/namespaces/{namespace}"
+    elif name and kind not in CLUSTER_SCOPED:
+        raise clients.QueryError(f"查詢單一 {kind} 必須指定 namespace")
+    path += "/" + plural + (f"/{name}" if name else "")
+    params = {"labelSelector": selector} if selector else None
+    d = clients.k8s_get(path, params)
+    return d if name else d.get("items", [])
+
+
+def slim(obj):
+    """移除雜訊，並隱藏所有環境變數的值（可能含明文密碼）。"""
+    def walk(v, key=None):
+        if isinstance(v, dict):
+            if key == "env":
+                return v
+            return {k: walk(x, k) for k, x in v.items()
+                    if k not in ("managedFields", "annotations", "uid", "resourceVersion", "selfLink",
+                                 "tolerations", "volumeMounts", "imageID", "containerID")}
+        if isinstance(v, list):
+            if key == "env":
+                return [e.get("name", "") + ("=***" if "value" in e else " (來自參照)") for e in v]
+            return [walk(x) for x in v]
+        return v
+    return walk(obj)
+
+
+def dump(obj, limit=6000):
+    s = json.dumps(slim(obj), ensure_ascii=False, separators=(",", ":"))
+    return s if len(s) <= limit else s[:limit] + "…（已截斷）"
+
+
+def _state(cs):
+    out = []
+    for field in ("state", "lastState"):
+        for name, d in (cs.get(field) or {}).items():
+            bits = [f"{k}={d[k]}" for k in ("reason", "exitCode", "message", "startedAt", "finishedAt") if d.get(k) not in (None, "")]
+            out.append(f"{field}={name}({', '.join(bits)})")
+    return " ".join(out)
+
+
+def pod_line(p):
+    st, spec = p.get("status", {}), p.get("spec", {})
+    res = {c["name"]: c.get("resources", {}) for c in spec.get("containers", [])}
+    lines = [f"Pod {p['metadata']['name']} phase={st.get('phase')} node={spec.get('nodeName')} "
+             f"created={p['metadata'].get('creationTimestamp')} {st.get('reason', '')} {st.get('message', '')}".rstrip()]
+    for c in st.get("conditions", []):
+        if c.get("status") != "True" and c.get("reason") != "PodCompleted":
+            lines.append(f"  condition {c['type']}={c['status']} {c.get('reason', '')} {c.get('message', '')}")
+    for cs in st.get("initContainerStatuses", []) + st.get("containerStatuses", []):
+        lines.append(f"  container {cs['name']} image={cs.get('image')} ready={cs.get('ready')} "
+                     f"restarts={cs.get('restartCount')} {_state(cs)} resources={json.dumps(res.get(cs['name'], {}))}")
+    return "\n".join(lines)
+
+
+def unhealthy(p):
+    st = p.get("status", {})
+    if st.get("phase") == "Succeeded":
+        return False
+    return st.get("phase") != "Running" or any(not c.get("ready") for c in st.get("containerStatuses", []))
+
+
+def events(namespace, names, limit=20):
+    """names 中任一物件（或以其名稱為前綴的物件）的最近事件。"""
+    def ts(e):
+        return e.get("lastTimestamp") or e.get("eventTime") or e["metadata"].get("creationTimestamp") or ""
+    hit = []
+    for e in fetch("event", namespace):
+        n = e.get("involvedObject", {}).get("name", "")
+        if any(n == x or n.startswith(x + "-") for x in names if x):
+            hit.append(e)
+    hit.sort(key=ts, reverse=True)
+    return [f"{ts(e)} {e.get('type')} {e.get('reason')} {e['involvedObject'].get('kind')}/{e['involvedObject'].get('name')} "
+            f"x{e.get('count') or 1}: {e.get('message', '')[:400]}" for e in hit[:limit]]
+
+
+def selector_text(labels):
+    return ",".join(f"{k}={v}" for k, v in (labels or {}).items())
