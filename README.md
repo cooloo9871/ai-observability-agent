@@ -108,6 +108,7 @@ vi config/settings.env
 |---|---|
 | `LLM_URL` | Base URL of the API. The agent appends `/chat/completions`. |
 | `LLM_MODEL` | Model name, exactly as the API lists it |
+| `SMTP_HOST`, `SMTP_PORT` | SMTP server (STARTTLS). Keep the defaults for Gmail |
 | `SMTP_USER` | Gmail account that owns the app password |
 | `MAIL_TO` | Recipients, separated by commas |
 
@@ -208,7 +209,7 @@ The installation is complete.
 | Ignore some namespaces | `EXCLUDE_NAMESPACES` in `config/settings.env`, for example `test-*,dev` |
 | Change or disable the patrol | `PATROL_INTERVAL`, in seconds. `0` disables it |
 | Change how long repeats are suppressed | `DEDUPE_SECONDS`, 4 hours by default |
-| Use another SMTP server | `SMTP_HOST` and `SMTP_PORT` (STARTTLS). Also update `alerting/vmalertmanagerconfig.yaml` |
+| Use another SMTP server | `SMTP_HOST` and `SMTP_PORT` (STARTTLS). Also update `smarthost` in `alerting/vmalertmanagerconfig.yaml` |
 | Tell the AI what is normal in your environment | `config/knowledge.md` |
 | Teach the AI how your team fixes things | `config/runbook.md` |
 | Add metric or log queries | `config/queries.toml` |
