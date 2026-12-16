@@ -15,7 +15,7 @@ from incidents import Incidents, names, where
 from mask import mask
 
 log = logging.getLogger("agent")
-stats = {"alerts_received": 0, "alerts_skipped": 0, "analysis_ok": 0, "analysis_failed": 0, "no_action": 0,
+stats = {"alerts_received": 0, "alerts_skipped": 0, "analysis_ok": 0, "analysis_failed": 0, "no_action": 0, "target_gone": 0,
          "mail_sent": 0, "mail_failed": 0, "patrols": 0, "patrol_failed": 0, "patrol_findings": 0}
 known = Incidents(settings.DEDUPE_SECONDS)
 patrol_known = Incidents(settings.PATROL_REPEAT_SECONDS)
@@ -93,7 +93,19 @@ def describe(alerts):
     return "\n\n".join(out)
 
 
-def report(fallback_title, level, context, task, sections):
+def drop_gone(alerts):
+    """略過對象已被刪除的告警，只留紀錄。"""
+    out = []
+    for a in alerts:
+        if collect.gone(a["labels"]):
+            stats["target_gone"] += 1
+            log.info("對象已刪除，不處理 alert=%s target=%s", a["labels"].get("alertname"), where(a["labels"]) or "-")
+        else:
+            out.append(a)
+    return out
+
+
+def report(fallback_title, level, context, task, sections, still_needed=None):
     """分析並寄信，回傳 (是否處理完成, 結論)。LLM 失敗時仍寄出查到的原始資料。"""
     result, steps, start = None, [], time.monotonic()
     try:
@@ -112,6 +124,9 @@ def report(fallback_title, level, context, task, sections):
             return True, result
     if not result and level == "巡檢":
         log.warning("巡檢分析失敗，不寄信，下次巡檢再試")
+        return False, None
+    if still_needed and not still_needed():
+        log.info("分析期間對象已全部刪除，不寄信 title=%r", mask(title))
         return False, None
     text, page = notify.render(title, context, result, sections)
     subject = notify.unify_terms(mask(f"[{level}] {title}" if result else f"[{level}｜AI 分析失敗] {title}"))
@@ -159,12 +174,14 @@ def prepare(alerts):
 
 def handle(alerts):
     alerts = [a for a in alerts if not known.known(a["labels"])]   # 等待期間可能已被其他事件涵蓋
+    alerts = drop_gone(alerts)
     if not alerts:
         return
     context, task, sections = prepare(alerts)
     level = "嚴重" if any(a["labels"].get("severity") == "critical" for a in alerts) else "警告"
     first = alerts[0]["labels"]
-    done, result = report(f"{first.get('alertname')} {where(first)}".strip(), level, context, task, sections)
+    done, result = report(f"{first.get('alertname')} {where(first)}".strip(), level, context, task, sections,
+                          lambda: bool(drop_gone(alerts)))
     if done:
         known.record([a["labels"] for a in alerts], related(result))
 
@@ -208,7 +225,7 @@ def patrol():
         for labels, value in rows:
             if excluded(labels) or covered(labels, alerts):
                 continue
-            if not known.known(labels) and not patrol_known.known(labels):
+            if not known.known(labels) and not patrol_known.known(labels) and not collect.gone(labels):
                 found.append((c["title"], labels, value))
     if not found:
         log.info("巡檢完成，沒有新的異常")

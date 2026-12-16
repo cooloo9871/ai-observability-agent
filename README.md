@@ -12,7 +12,7 @@ VMAlert ─▶ Alertmanager ─▶ ai-agent ◀── hourly patrol
 
 - **Generic**: no service names are hard-coded. New workloads are covered as soon as they are deployed.
 - **Read-only**: RBAC grants only `get` and `list`, without access to Secrets or ConfigMaps. The agent never changes the cluster.
-- **One email per problem**: alerts with the same root cause are merged, and non-critical alerts that need no action are only logged.
+- **One email per problem**: alerts with the same root cause are merged. Non-critical alerts that need no action, and alerts for Pods that have already been deleted, are only logged.
 - **Checked commands**: suggested `kubectl patch` commands are validated against the cluster's OpenAPI schema before the email is sent.
 - **Masked data**: passwords, tokens, private keys and email addresses are masked before anything is sent to the LLM or by email. Masking is pattern-based and cannot catch every format.
 - **Fails safely**: if the LLM is down, alert emails contain the collected data instead. If the agent itself is down, Alertmanager emails you directly.
@@ -273,7 +273,7 @@ python3 tests/e2e/run.py down
 Images are published to `ghcr.io/cooloo9871/ai-observability-agent` for amd64 and arm64. Pushing a `v*` tag runs the tests and publishes a new version:
 
 ```bash
-git tag v0.1.4 && git push origin v0.1.4
+git tag v0.1.5 && git push origin v0.1.5
 # then update the image tag in deploy/deployment.yaml
 ```
 

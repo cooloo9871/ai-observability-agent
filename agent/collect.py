@@ -15,6 +15,49 @@ def load_queries():
         return tomllib.load(f)
 
 
+def _deleted(kind, ns, name):
+    """已刪除或正在刪除。查不到狀態時一律當作還在，寧可多寄也不漏掉。"""
+    try:
+        return bool(k8s.fetch(kind, ns, name)["metadata"].get("deletionTimestamp"))
+    except clients.QueryError as e:
+        return "HTTP 404" in str(e)
+    except Exception:
+        return False
+
+
+def _still_firing(labels):
+    match = ",".join(f'{k}="{v}"' for k, v in sorted(labels.items())
+                     if k in ("alertname", "namespace", *WORKLOADS, "job_name", "horizontalpodautoscaler", "persistentvolumeclaim", "service"))
+    try:
+        return bool(clients.query_metrics('ALERTS{alertstate="firing",' + match + "}"))
+    except Exception:
+        return True
+
+
+def gone(labels):
+    """告警對象已被刪除，不需要再分析。
+
+    Pod 和 container 的告警：對象不在就略過，換新的 Pod 後仍有問題會有新的告警。
+    其他告警：可能就是在通知「服務不見了」（例如 absent()），所以還要確認告警已經解除。
+    """
+    if any(x and not SAFE.match(x) for k, x in labels.items() if k in ("namespace", "pod")):
+        return False
+    if labels.get("alertname") == "PodStuckTerminating" or labels.get("alert_target") == "node" or not labels.get("namespace"):
+        return False
+    kind, v = target_of(labels)
+    ns = v["namespace"]
+    ns_gone = _deleted("namespace", None, ns)
+    if kind == "pod":
+        return ns_gone or _deleted("pod", ns, v["pod"])
+    if kind == "container":
+        return ns_gone
+    if not ns_gone:
+        name = {"workload": ("workload_kind", "workload"), "hpa": (None, "horizontalpodautoscaler"), "pvc": (None, "persistentvolumeclaim")}.get(kind)
+        if not name or not _deleted(v.get(name[0]) or name[1], ns, v[name[1]]):
+            return False
+    return not _still_firing(labels)
+
+
 def render(template, values):
     """把 $name 換成值；缺少任何一個值就回傳 None（跳過這條查詢）。"""
     missing = []

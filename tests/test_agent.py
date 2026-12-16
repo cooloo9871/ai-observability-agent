@@ -169,6 +169,38 @@ class CheckTest(unittest.TestCase):
         self.assertIn("不存在", result["solution"][0]["check"])
 
 
+class GoneTest(unittest.TestCase):
+    def gone(self, labels, objects, firing=False):
+        """objects：存在的物件路徑 -> 是否正在刪除。"""
+        def get(path, params=None):
+            for suffix, deleting in objects.items():
+                if path.endswith(suffix):
+                    return {"metadata": {"deletionTimestamp": "x"} if deleting else {}}
+            raise clients.QueryError("HTTP 404: not found")
+        with mock.patch.object(clients, "k8s_get", side_effect=get), \
+             mock.patch.object(clients, "query_metrics", return_value=[({}, 1.0)] if firing else []):
+            return collect.gone(labels)
+
+    def test_pod_alert_of_deleted_target_is_dropped(self):
+        lb = {"alertname": "PodCrashLooping", "namespace": "a", "pod": "p", "container": "c"}
+        self.assertFalse(self.gone(lb, {"/namespaces/a": False, "/pods/p": False}))
+        self.assertTrue(self.gone(lb, {"/namespaces/a": True, "/pods/p": False}, firing=True))
+        self.assertTrue(self.gone(lb, {"/namespaces/a": False}, firing=True))
+        self.assertFalse(self.gone({**lb, "alertname": "PodStuckTerminating"}, {"/namespaces/a": True, "/pods/p": True}))
+
+    def test_missing_service_alert_is_kept_while_firing(self):
+        absent = {"alertname": "PromgoDown", "namespace": "a", "service": "web"}
+        self.assertFalse(self.gone(absent, {}, firing=True))
+        self.assertFalse(self.gone(absent, {"/namespaces/a": False}))
+        deploy = {"alertname": "X", "namespace": "a", "deployment": "web"}
+        self.assertFalse(self.gone(deploy, {"/namespaces/a": False}, firing=True))
+        self.assertTrue(self.gone(deploy, {"/namespaces/a": False}))
+
+    def test_api_error_never_drops_an_alert(self):
+        with mock.patch.object(clients, "k8s_get", side_effect=clients.QueryError("HTTP 500: x")):
+            self.assertFalse(collect.gone({"alertname": "X", "namespace": "a", "pod": "p"}))
+
+
 class MainTest(unittest.TestCase):
     def setUp(self):
         main.known = main.Incidents(3600)
@@ -233,6 +265,12 @@ class MainTest(unittest.TestCase):
         self.assertTrue(main.covered({"instance": "1:9100"}, alerts))
         self.assertFalse(main.covered({"namespace": "b", "pod": "p-1"}, alerts))
         self.assertFalse(main.covered({"namespace": "a", "pod": "other-1"}, alerts))
+
+    def test_no_mail_when_target_is_deleted_during_analysis(self):
+        main.batches.add(alert(alertname="PodCrashLooping", severity="critical", namespace="a", pod="p"))
+        with mock.patch.object(collect, "gone", side_effect=[False, True]):
+            self.assertEqual(self.run_batches({"title": "t", "summary": "s"}), [])
+        self.assertFalse(main.known.known({"alertname": "PodCrashLooping", "namespace": "a", "pod": "p"}))
 
     def test_failed_patrol_sends_no_mail_and_is_retried(self):
         rows = [({"namespace": "a", "pod": "p-1"}, 1.0)]
