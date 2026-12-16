@@ -1,0 +1,22 @@
+# kubelet 的 probe 結果（成功、失敗次數），供 LivenessProbeFailing 使用
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMNodeScrape
+metadata:
+  name: kubelet-probes
+  namespace: monitoring
+spec:
+  scheme: https
+  port: "10250"
+  path: /metrics/probes
+  honorLabels: true                  # 保留指標原本的 namespace / pod label
+  bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+  tlsConfig:
+    insecureSkipVerify: true
+  relabelConfigs:
+    - action: replace
+      targetLabel: job
+      replacement: kubelet-probes
+  metricRelabelConfigs:
+    - action: keep
+      sourceLabels: [__name__]
+      regex: prober_probe_total

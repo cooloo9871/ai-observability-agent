@@ -167,6 +167,13 @@ def prepare(alerts):
         tag = "/".join(sorted(names(a["labels"]), key=len)[-1:])
         sections += [(f"{tag} {t}".strip(), x) for t, x in part]
         log.info("收集資料 alert=%s kind=%s target=%s sections=%d", a["labels"].get("alertname"), kind, tag, len(part))
+    for name in list(dict.fromkeys(a["labels"].get("alertname") for a in alerts))[:4]:
+        try:
+            text = collect.rule_section(name)
+        except Exception:   # 查不到規則不影響分析
+            text = ""
+        if text:
+            sections.append((f"告警規則 {name}", text))
     context = describe(alerts)
     task = (f"現在時間（UTC）：{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}\n請分析以下告警：\n{context}")
     return context, task, sections

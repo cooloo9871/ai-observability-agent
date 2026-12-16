@@ -12,6 +12,7 @@ spec:
         - alert: PodCrashLooping
           expr: |
             max by (namespace, pod, container) (max_over_time(kube_pod_container_status_waiting_reason{reason="CrashLoopBackOff"}[5m])) == 1
+            or sum by (namespace, pod, container) (increase(kube_pod_container_status_restarts_total[10m])) >= 3
           for: 2m
           labels: { severity: critical }
           annotations:
@@ -43,6 +44,36 @@ spec:
           annotations:
             summary: "Pod 超過 10 分鐘無法執行"
             description: "{{ $labels.namespace }}/{{ $labels.pod }} 持續處於 Pending"
+        # 舊版本仍在服務、或沒有 Deployment 的 Pod，也能發現未就緒
+        - alert: PodNotReady
+          expr: |
+            (max by (namespace, pod) (kube_pod_status_ready{condition="false"}) == 1)
+            and on (namespace, pod) (max by (namespace, pod) (kube_pod_status_phase{phase="Running"}) == 1)
+            unless on (namespace, pod) kube_pod_deletion_timestamp
+          for: 10m
+          labels: { severity: warning }
+          annotations:
+            summary: "Pod 超過 10 分鐘未就緒"
+            description: "{{ $labels.namespace }}/{{ $labels.pod }} 正在執行，但 readiness probe 沒有通過"
+        - alert: LivenessProbeFailing
+          expr: |
+            sum by (namespace, pod, container) (increase(prober_probe_total{probe_type="Liveness", result="failed"}[5m])) > 3
+            unless on (namespace, pod, container) (sum by (namespace, pod, container) (increase(prober_probe_total{probe_type="Liveness", result="successful"}[5m])) > 0)
+          for: 5m
+          labels: { severity: warning }
+          annotations:
+            summary: "liveness probe 一直失敗"
+            description: "{{ $labels.namespace }}/{{ $labels.pod }} 的 {{ $labels.container }} liveness probe 持續失敗，達到上限後會被重啟"
+        # 門檻刻意設高：輕微限速很常見，不需要處理
+        - alert: CPUThrottlingHigh
+          expr: |
+            100 * sum by (namespace, pod, container) (increase(container_cpu_cfs_throttled_periods_total{container!=""}[5m]))
+            / sum by (namespace, pod, container) (increase(container_cpu_cfs_periods_total{container!=""}[5m])) > 90
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: "CPU 嚴重不足"
+            description: "{{ $labels.namespace }}/{{ $labels.pod }} 的 {{ $labels.container }} 有 {{ $value | printf \"%.0f\" }}% 的時間因 CPU limit 被限速"
         # Pod 被驅逐後會換新的 Pod 名稱，所以彙總到工作負載
         - alert: PodEvicted
           expr: |
@@ -152,6 +183,19 @@ spec:
           annotations:
             summary: "PVC 剩餘空間不到 15%"
             description: "{{ $labels.namespace }}/{{ $labels.persistentvolumeclaim }} 剩餘 {{ $value | printf \"%.1f\" }}%"
+    - name: generic.monitoring
+      interval: 1m
+      rules:
+        # 規則執行失敗時，該告警等於失效
+        - alert: AlertRuleError
+          expr: |
+            sum by (group, rule) (label_replace(sum by (group, alertname) (increase(vmalert_alerting_rules_errors_total[5m])), "rule", "$1", "alertname", "(.+)")) > 0
+            or sum by (group, rule) (label_replace(sum by (group, recording) (increase(vmalert_recording_rules_errors_total[5m])), "rule", "$1", "recording", "(.+)")) > 0
+          for: 5m
+          labels: { severity: warning }
+          annotations:
+            summary: "監控規則執行失敗"
+            description: "規則群組 {{ $labels.group }} 的 {{ $labels.rule }} 執行失敗，這條規則目前沒有作用"
     - name: ai-agent
       interval: 30s
       rules:
@@ -179,8 +223,8 @@ spec:
         # 最後一行：統計資料累積滿 30 分鐘後才開始判斷，避免剛啟用時誤報
         - alert: LogErrorSpike
           expr: |
-            log_errors:count5m > 50
-            and log_errors:count5m > 3 * (avg_over_time(log_errors:count5m[1d] offset 10m) default 0)
+            log_errors:count5m > 30
+            unless log_errors:count5m <= 3 * avg_over_time(log_errors:count5m[1d] offset 10m)
             and on () (count(log_errors:count5m offset 30m) > 0)
           for: 2m
           labels: { severity: warning }

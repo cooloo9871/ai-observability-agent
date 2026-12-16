@@ -19,3 +19,9 @@
 - rollout restart 只用在「卡在重試間隔的應用」。資料庫、Vault、訊息佇列等有狀態的服務不要隨便重啟，修好後會自己恢復就不要加這一步。
 - Vault 是 Sealed：用 kubectl -n <namespace> exec -it <pod> -- vault operator unseal，執行後再依提示輸入 key，不要把 key 寫在指令裡。unseal 後絕對不要重啟 Pod，重啟會再次變成 Sealed。要避免每次重啟都手動 unseal，可設定 auto-unseal。
 - 密碼、token、key 不要直接寫在指令參數，會留在 shell 歷史紀錄。
+- 設定環境變數、資源時要用 -c 指定 container，例如 kubectl -n <namespace> set env deploy/<name> -c <container> KEY=<value>。
+- CPU 一直被限速：調高或拿掉 CPU limit，保留 request。
+- AlertRuleError：請修正對應的 VMRule 或 PrometheusRule，不是應用程式的問題。
+- 沒有上層 Deployment 的 Pod：除了 image 之外幾乎都不能直接修改。先用 kubectl -n <namespace> get pod <name> -o yaml 匯出，修改後刪除再 apply。
+- probe 設定錯誤：改成檢查服務真正的 port 或健康檢查路徑，不知道就用 <說明> 表示。不要改成永遠成功（例如 exit 0、true），那只是把問題蓋掉。
+- DNS 解析不到某個主機名稱：先看這個名稱來自哪個 env、ConfigMap 或程式參數，判斷是不是打錯字或漏了網域（尤其是 https 的外部網址）。沒有證據時不要認定是少部署了一個 Service。

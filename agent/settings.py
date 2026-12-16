@@ -15,6 +15,7 @@ def _int(name, default):
 
 
 VM_URL = os.environ.get("VM_URL", "http://vmsingle-vmsingle.monitoring.svc:8428").rstrip("/")
+VMALERT_URL = os.environ.get("VMALERT_URL", "http://vmalert-vmalert.monitoring.svc:8080").rstrip("/")
 VL_URL = os.environ.get("VL_URL", "http://vlsingle-vlsingle.monitoring.svc:9428").rstrip("/")
 
 LLM_URL = os.environ.get("LLM_URL", "").rstrip("/")

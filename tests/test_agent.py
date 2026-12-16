@@ -114,6 +114,17 @@ class AnalyzeTest(unittest.TestCase):
              mock.patch.object(analyze.time, "sleep"):
             self.assertEqual(analyze.analyze("t", [])[0]["summary"], "壞了")
 
+    def test_empty_reply_lowers_reasoning_effort(self):
+        with mock.patch.object(clients, "chat", side_effect=[reply(""), reply(GOOD)]) as chat:
+            self.assertEqual(analyze.analyze("t", [])[0]["summary"], "壞了")
+        self.assertEqual([c.args[-1] for c in chat.call_args_list], [None, "low"])
+
+    def test_unsupported_effort_is_dropped(self):
+        with mock.patch.object(clients, "chat", side_effect=[reply(""), clients.QueryError("HTTP 400: reasoning_effort"), reply(GOOD)]) as chat, \
+             mock.patch.object(analyze.time, "sleep"):
+            self.assertEqual(analyze.analyze("t", [])[0]["summary"], "壞了")
+        self.assertIsNone(chat.call_args_list[-1].args[-1])
+
     def test_rounds_are_limited(self):
         loop = reply(calls=[("get_events", '{"namespace":"a","name":"b"}')])
         with mock.patch.object(clients, "chat", return_value=loop) as chat, \
@@ -159,6 +170,26 @@ class CheckTest(unittest.TestCase):
         self.assertIn("沒有 defaultMode", self.run_check("""kubectl -n a patch configmap x --type=merge -p '{"defaultMode":493}'"""))
         for ok in ("kubectl -n a create configmap x --from-literal=a=b", "kubectl -n a scale deploy/x --replicas=1", "kubectl -n a get pod gone", "kubectl -n a set image deploy/x c=<正確版本>", "helm upgrade x"):
             self.assertIsNone(self.run_check(ok), ok)
+
+    def test_set_command(self):
+        deploy = {"spec": {"template": {"spec": {"containers": [{"name": "app"}]}}}}
+        with mock.patch.object(self, "OBJ", deploy):
+            self.assertIn("要用 -c", self.run_check("kubectl -n a set env deploy/x app KEY=v"))
+            self.assertIn("沒有名為 web", self.run_check("kubectl -n a set env deploy/x -c web KEY=v"))
+            self.assertIn("沒有名為 web", self.run_check("kubectl -n a set image deploy/x web=nginx:1"))
+            for ok in ("set env deploy/x -c app KEY=v OLD-", "set env deploy/x KEY=<正確的值>", "set image deployment x app=nginx:1",
+                       "set resources deploy/x -c app --limits=memory=1Gi", "set resources deploy x -c=app --limits cpu=1,memory=1Gi"):
+                self.assertIsNone(self.run_check("kubectl -n a " + ok), ok)
+
+    def test_pod_spec_is_immutable(self):
+        j = "kubectl -n a patch pod x --type=json -p '[{\"op\":\"replace\",\"path\":\"%s\",\"value\":%s}]'"
+        self.assertIn("刪除重建", self.run_check(j % ("/spec/containers/0/readinessProbe", "{}")))
+        self.assertIn("刪除重建", self.run_check("""kubectl -n a patch pod x -p '{"spec":{"containers":[{"name":"c","livenessProbe":null}]}}'"""))
+        self.assertIn("刪除重建", self.run_check("kubectl -n a set resources pod x --limits=cpu=1"))
+        with mock.patch.object(self, "OBJ", {"metadata": {"ownerReferences": [{"kind": "ReplicaSet"}]}}):
+            self.assertIn("Deployment", self.run_check(j % ("/spec/nodeSelector", "{}")))
+        self.assertIsNone(check._pod_immutable({}, [{"op": "replace", "path": "/spec/containers/0/image", "value": "x"}]))
+        self.assertIsNone(check._pod_immutable({}, {"metadata": {"labels": {"a": "b"}}}))
 
     def test_bad_command_is_returned_to_model_once(self):
         bad = json.dumps({"summary": "s", "solution": [{"step": "a", "command": "kubectl -n a delete pod gone"}]})

@@ -17,6 +17,8 @@ TARGETED = {"patch", "scale", "set", "rollout", "delete", "label", "annotate", "
 FLAGS_WITH_VALUE = {"-n", "--namespace", "-p", "--patch", "--type", "-c", "--containers", "-l", "--selector", "-f", "--filename",
                     "--replicas", "--limits", "--requests", "--timeout", "--to-revision", "-o", "--output", "--serviceaccount"}
 PLACEHOLDER = re.compile(r"<[^<>\n]*[^\x00-\x7f][^<>\n]*>|<[A-Za-z][\w -]*>")
+POD_MUTABLE = re.compile(r"^/spec/((init)?[cC]ontainers/\d+/image|activeDeadlineSeconds|tolerations(/.*)?)$")
+POD_FIXED = "Pod 建立後不能修改這個欄位，指令會被拒絕；"
 CREATE_KINDS = {"clusterrole", "clusterrolebinding", "configmap", "cm", "cronjob", "cj", "deployment", "deploy", "ingress", "ing", "job",
                 "namespace", "ns", "poddisruptionbudget", "pdb", "priorityclass", "pc", "quota", "resourcequota", "role", "rolebinding",
                 "secret", "service", "svc", "serviceaccount", "sa", "token"}
@@ -157,6 +159,35 @@ def _parse(words):
     return args, flags
 
 
+def _check_set(sub, rest, flags, obj):
+    """kubectl set image / env / resources 的參數寫法與 container 名稱。"""
+    extra = rest[1:] if "/" in rest[0] else rest[2:]
+    bad = [x for x in extra if "=" not in x and not (sub == "env" and x.endswith("-"))]
+    if bad:
+        return f"kubectl set {sub} 的參數 {bad[0]} 寫法不正確" + ("，指定 container 要用 -c" if sub != "image" else "，格式是 <container>=<image>")
+    spec = obj.get("spec", {}).get("template", {}).get("spec", {})
+    have = {c["name"] for c in spec.get("containers", []) + spec.get("initContainers", [])}
+    want = [x.split("=", 1)[0] for x in extra] if sub == "image" else [x for k in ("-c", "--containers") for x in flags.get(k, "").split(",") if x]
+    for c in want:
+        if have and c not in have and "*" not in c and not PLACEHOLDER.search(c):
+            return f"沒有名為 {c} 的 container，可用：{', '.join(sorted(have))}"
+    return None
+
+
+def _pod_immutable(obj, patch):
+    """Pod 建立後幾乎所有 spec 欄位都不能改，只有 image 等少數例外。"""
+    if isinstance(patch, list):
+        bad = any(str(op.get("path", "")).startswith("/spec") and op.get("op") != "test" and not POD_MUTABLE.match(str(op["path"])) for op in patch)
+    else:
+        spec = patch.get("spec") or {}
+        cs = (spec.get("containers") or []) + (spec.get("initContainers") or [])
+        bad = bool(set(spec) - {"containers", "initContainers", "activeDeadlineSeconds", "tolerations"}) or any(set(c) - {"name", "image"} for c in cs)
+    if not bad:
+        return None
+    return POD_FIXED + ("請改它上層的 Deployment / StatefulSet / DaemonSet / Job" if obj.get("metadata", {}).get("ownerReferences")
+                        else "這個 Pod 沒有上層物件，要用 kubectl get pod -o yaml 匯出、修改後刪除重建")
+
+
 def check_one(words):
     if not words or words[0] != "kubectl":
         return None
@@ -191,6 +222,10 @@ def check_one(words):
         obj = k8s.fetch(kind, ns, name)
     except clients.QueryError as e:
         return f"{ns or ''}/{kind}/{name} 不存在" if "HTTP 404" in str(e) else None
+    if verb == "set" and kind == "pod" and args[1] in ("env", "resources"):
+        return _pod_immutable(obj, {"spec": {"env": 1}})
+    if verb == "set":
+        return _check_set(args[1], rest, flags, obj) if args[1] in ("image", "env", "resources") else None
     raw = flags.get("-p") or flags.get("--patch")
     if verb != "patch" or not raw or PLACEHOLDER.search(raw):
         return None
@@ -198,6 +233,10 @@ def check_one(words):
         patch = json.loads(raw)
     except ValueError as e:
         return None if not raw.lstrip().startswith(("{", "[")) else f"patch 不是正確的 JSON: {e}"
+    if kind == "pod":
+        err = _pod_immutable(obj, patch)
+        if err:
+            return err
     if kind not in KIND_NAME:
         return None
     defs, schema = _schema(kind)

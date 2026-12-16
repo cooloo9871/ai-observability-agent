@@ -23,6 +23,7 @@ SYSTEM = """你是資深 Kubernetes 維運工程師，負責分析告警的根�
 - 用台灣工程師平常講話的口語寫，像在跟同事說明，句子簡短直接。例如「連不到 mysql」「image 打錯了」「記憶體給太少」「先把它砍掉重建」。不要用公文或翻譯腔，例如「進行調整」「予以」「該服務」「處於…狀態」。
 - 使用台灣用詞：設定、記憶體、程式、網路、重開、預設、資訊。不要用中國用語：配置、內存、程序、網絡、重啟動、默認、信息。
 - Kubernetes 名詞一律保留英文，不要翻成中文：namespace、Pod、Deployment、StatefulSet、Service、Node、container、image、label、selector、Secret、ConfigMap、PVC、StorageClass、probe、request、limit。尤其不要寫「命名空間」「容器」「映像檔」「節點」。
+- 告警沒有 namespace 或對象時，先看告警規則的 query，拿掉彙總後改用 by (namespace, service) 或 by (namespace, pod) 查詢，找出是哪個服務，再查它的 log 和狀態。
 - 一次收到多個告警時，找出共同的根本原因，合併成一個結論；真的無關才分開說明。
 - 讀者要的是「怎麼解決」。solution 依執行順序寫 1 到 5 步，每一步都要能改變現況、往修好問題前進。查看類指令（get、describe、logs）只放在 verify，不要放進 solution；資料不足時先用工具查清楚再下結論。
   不好：「調高記憶體上限」配 kubectl get deploy
@@ -101,13 +102,15 @@ def parse_json(text):
     return d if isinstance(d, dict) and d.get("summary") else None
 
 
-def _chat(messages, tool_choice, deadline):
+def _chat(messages, tool_choice, deadline, effort=None):
     """連線錯誤或逾時就重試一次，總時間不超過 deadline。"""
     for attempt in range(2):
         try:
             return clients.chat(messages, TOOLS, tool_choice,
-                                max(5, min(deadline - time.monotonic(), settings.LLM_TIMEOUT)))
-        except clients.QueryError:
+                                max(5, min(deadline - time.monotonic(), settings.LLM_TIMEOUT)), effort)
+        except clients.QueryError as e:
+            if effort and "HTTP 400" in str(e):   # 模型不支援這個參數
+                effort = None
             if attempt or deadline - time.monotonic() < 15:
                 raise
             time.sleep(3)
@@ -119,7 +122,7 @@ def analyze(task, sections, knowledge=""):
     system = SYSTEM + (f"\n\n這個環境的補充說明：\n{knowledge}" if knowledge.strip() else "")
     messages = [{"role": "system", "content": system}, {"role": "user", "content": mask(body)[:60000]}]
     steps, deadline = [], time.monotonic() + settings.ANALYSIS_BUDGET
-    fixed_once = False
+    fixed_once, effort = False, None
     for n in range(settings.MAX_TOOL_ROUNDS + 3):
         left = deadline - time.monotonic()
         if left < 5:
@@ -127,7 +130,7 @@ def analyze(task, sections, knowledge=""):
         more = n < settings.MAX_TOOL_ROUNDS and left > 60
         if n and not more and not fixed_once:
             messages.append({"role": "user", "content": "請停止查詢，根據現有資料只輸出 JSON 結論。"})
-        msg = _chat(messages, None if more else "none", deadline)
+        msg = _chat(messages, None if more else "none", deadline, effort)
         calls = msg.get("tool_calls") or []
         if not calls or not more:
             result = parse_json(msg.get("content"))
@@ -141,8 +144,12 @@ def analyze(task, sections, knowledge=""):
                 messages.append({"role": "user", "content": "以下指令檢查未通過，請修正後重新輸出完整的 JSON：\n"
                                  + "\n".join(f"- {c}\n  錯誤：{e}" for c, e in errors)})
                 continue
+            if not (msg.get("content") or "").strip():   # 推理太久用完輸出額度，降低推理強度再試
+                log.warning("LLM 回覆空白 finish_reason=%s，降低推理強度重試", msg.get("finish_reason"))
+                effort = "low"
+                continue
             log.warning("LLM 回覆格式不正確 長度=%d 開頭=%r", len(msg.get("content") or ""), mask((msg.get("content") or "")[:200]))
-            messages.append({"role": "assistant", "content": msg.get("content") or "（空白）"})
+            messages.append({"role": "assistant", "content": msg["content"]})
             messages.append({"role": "user", "content": "格式不正確，請只輸出規定的 JSON 物件。"})
             continue
         messages.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls})

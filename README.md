@@ -48,6 +48,7 @@ The manifests expect these Service names:
 |---|---|
 | `vmsingle-vmsingle:8428` | `VM_URL` in `config/settings.env`, plus `alerting/vmalert.yaml` and `alerting/vmalert-logs.yaml` |
 | `vlsingle-vlsingle:9428` | `VL_URL` in `config/settings.env`, plus `alerting/vmalert-logs.yaml` |
+| `vmalert-vmalert:8080` | `VMALERT_URL` in `config/settings.env` |
 | `vmalertmanager-vmalertmanager:9093` | `alerting/vmalert.yaml` and `alerting/vmalert-logs.yaml` |
 
 ### Step 2. Check the Alertmanager settings
@@ -273,7 +274,7 @@ python3 tests/e2e/run.py down
 Images are published to `ghcr.io/cooloo9871/ai-observability-agent` for amd64 and arm64. Pushing a `v*` tag runs the tests and publishes a new version:
 
 ```bash
-git tag v0.1.6 && git push origin v0.1.6
+git tag v0.1.7 && git push origin v0.1.7
 # then update the image tag in deploy/deployment.yaml
 ```
 

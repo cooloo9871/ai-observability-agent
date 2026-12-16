@@ -241,6 +241,14 @@ def node_from_instance(v):
     return v
 
 
+def rule_section(alertname):
+    """告警規則的內容，讓 LLM 知道這個告警在量什麼；自訂告警沒有 namespace 時特別重要。"""
+    r = clients.alert_rule(alertname)
+    if not r:
+        return ""
+    return f"query: {r.get('query')}\n持續時間: {r.get('duration')} 秒" + (f"\n規則執行錯誤: {r['lastError']}" if r.get("lastError") else "")
+
+
 def collect(alert, queries):
     """回傳 [(標題, 內容)]。"""
     kind, v = target_of(alert.get("labels", {}))
