@@ -1,0 +1,51 @@
+"""Check every connection the agent needs. Sends no mail and changes nothing.
+
+Usage: kubectl -n monitoring exec -i deploy/ai-agent -- python - < scripts/check_connections.py
+"""
+import smtplib
+import ssl
+import sys
+
+sys.path.insert(0, "/app")
+import clients  # noqa: E402
+import settings as s  # noqa: E402
+
+
+def metrics():
+    rows = clients.query_metrics("count(kube_pod_info)")
+    assert rows, "connected, but there are no kube-state-metrics data"
+    return f"{rows[0][1]:.0f} pods"
+
+
+def logs():
+    assert clients.query_logs("kubernetes.pod_namespace:*", 15, 1), "connected, but no Kubernetes logs in the last 15 minutes"
+    return "receiving Kubernetes logs"
+
+
+def kubernetes():
+    return f"{len(clients.k8s_get('/api/v1/nodes')['items'])} nodes"
+
+
+def llm():
+    tool = [{"type": "function", "function": {"name": "ping", "description": "Check connectivity",
+                                              "parameters": {"type": "object", "properties": {}}}}]
+    msg = clients.chat([{"role": "user", "content": "Call the ping tool."}], tool)
+    assert msg.get("tool_calls"), "connected, but the model did not call the tool; use a model that supports tool calling"
+    return f"{s.LLM_MODEL} supports tool calling"
+
+
+def smtp():
+    with smtplib.SMTP(s.SMTP_HOST, s.SMTP_PORT, timeout=20) as m:
+        m.starttls(context=ssl.create_default_context())
+        m.login(s.SMTP_USER, s.SMTP_PASSWORD)
+    return "login succeeded"
+
+
+failed = False
+for name, check in (("VictoriaMetrics", metrics), ("VictoriaLogs", logs), ("Kubernetes API", kubernetes), ("LLM", llm), ("SMTP", smtp)):
+    try:
+        print(f"OK    {name}: {check()}")
+    except Exception as e:
+        failed = True
+        print(f"FAIL  {name}: {e or type(e).__name__}")
+sys.exit(failed)

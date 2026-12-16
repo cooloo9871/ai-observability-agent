@@ -1,112 +1,280 @@
 # AI Observability Agent
 
-在 VictoriaMetrics + VictoriaLogs 上運行的通用型 AI 值班工程師。收到告警後自動查詢 metrics、log 與 Kubernetes 狀態，交給 LLM 找出根本原因，再把分析寄到信箱；另外每小時主動巡檢一次。
+An AI on-call engineer for Kubernetes, running on top of VictoriaMetrics and VictoriaLogs. When an alert fires, it looks up the related metrics, logs and Kubernetes state, asks an LLM for the root cause, and sends you one email with the problem, the cause and the fix. It also patrols the cluster every hour.
 
 ```
-VMAlert ─▶ Alertmanager ─▶ ai-agent ◀── 每小時巡檢
-                              │ 1. 合併相關告警，依 label 執行查詢範本
-                              │ 2. LLM 視情況用唯讀工具繼續追查
+VMAlert ─▶ Alertmanager ─▶ ai-agent ◀── hourly patrol
+                              │ 1. Group related alerts and collect data
+                              │ 2. Let the LLM investigate with read-only tools
                               ▼
-                  一個問題一封信：問題、原因、解決方法
+                  One email per problem: what, why, how to fix
 ```
 
-## 特性
+- **Generic**: no service names are hard-coded. New workloads are covered as soon as they are deployed.
+- **Read-only**: RBAC grants only `get` and `list`, without access to Secrets or ConfigMaps. The agent never changes the cluster.
+- **One email per problem**: alerts with the same root cause are merged, and non-critical alerts that need no action are only logged.
+- **Checked commands**: suggested `kubectl patch` commands are validated against the cluster's OpenAPI schema before the email is sent.
+- **Masked data**: passwords, tokens, private keys and email addresses are masked before anything is sent to the LLM or by email. Masking is pattern-based and cannot catch every format.
+- **Fails safely**: if the LLM is down, alert emails contain the collected data instead. If the agent itself is down, Alertmanager emails you directly.
 
-- **通用**：程式和規則都不寫死服務名稱，新服務部署後自動納入監控。
-- **唯讀**：RBAC 只有 `get`、`list`，不含 Secret 與 ConfigMap，不會修改叢集。
-- **指令檢查**：寄信前以 K8s OpenAPI 驗證 AI 給的 patch 指令，並確認目標存在；有錯會退回給 AI 修正，仍有問題則在信中註明。
-- **遮罩**：密碼、token、私鑰、email 在送給 LLM 和寄信前會先遮罩（以樣式比對，無法保證涵蓋所有格式）。
-- **一個問題一封信**：同一根本原因引發的多個告警會合併；AI 判斷不需處理的一般告警只留紀錄，不寄信。
-- **可降級**：LLM 失敗時改寄查到的原始資料；agent 停止運作時，Alertmanager 會直接寄信通知。
-- **輕量**：只用 Python 標準函式庫，沒有第三方套件。
+> **Language:** the emails are written in Traditional Chinese, with Kubernetes terms in English. To change this, edit `SYSTEM` in `agent/analyze.py` and the headings in `agent/notify.py`, then build your own image.
 
-## 目錄
+## Installation
 
-| 路徑 | 內容 |
+Run every command from a machine with `kubectl` access and cluster-admin rights. Everything is installed in the `monitoring` namespace.
+
+### Step 1. Check the prerequisites
+
+| Component | Purpose |
 |---|---|
-| `agent/` | 程式 |
-| `config/queries.toml` | 各類對象的查詢範本與巡檢項目 |
-| `config/knowledge.md` | 給 AI 的環境說明，例如已知的正常現象 |
-| `config/runbook.md` | 給 AI 的修復通則，可依團隊習慣增修 |
-| `deploy/` | RBAC、Deployment、Service、NetworkPolicy |
-| `alerting/` | 通用告警規則、log 統計規則、Alertmanager 路由 |
-| `tests/` | 單元測試、故障測試服務、`e2e/` 故障情境測試 |
-| `scripts/check_queries.py` | 對實際環境驗證所有查詢 |
+| [VictoriaMetrics Operator](https://docs.victoriametrics.com/operator/) | Manages the resources below |
+| VMSingle, VMAgent | Store and scrape metrics |
+| VLSingle, VLAgent | Store and collect container logs |
+| VMAlertmanager | Routes alerts |
+| kube-state-metrics, node-exporter | Provide Kubernetes and Node metrics |
+| An OpenAI-compatible LLM API | Must support **tool calling** |
+| A Gmail account | Sends the emails, using an [app password](https://myaccount.google.com/apppasswords) |
 
-## Image
-
-`ghcr.io/cooloo9871/ai-observability-agent`，支援 amd64 與 arm64。推送 `v*` tag 時由 GitHub Actions 測試、建置並發佈。
-
-發佈新版：
+Check that the components exist:
 
 ```bash
-git tag v0.1.4 && git push origin v0.1.4
-# 完成後把 deploy/deployment.yaml 的 image 版號改成 0.1.4，再執行 kubectl apply -k .
+kubectl -n monitoring get vmsingle,vmagent,vlsingle,vlagent,vmalertmanager -o name
+kubectl -n monitoring get svc -o name | grep -E 'vmsingle|vlsingle|vmalertmanager'
 ```
 
-## 部署
+The manifests expect these Service names:
 
-需求：VictoriaMetrics Operator、VMSingle、VLSingle、VLAgent、VMAlertmanager、kube-state-metrics、node-exporter，以及支援 tool calling 的 OpenAI 相容 API。
+| Service | Change it here if yours is different |
+|---|---|
+| `vmsingle-vmsingle:8428` | `VM_URL` in `config/settings.env`, plus `alerting/vmalert.yaml` and `alerting/vmalert-logs.yaml` |
+| `vlsingle-vlsingle:9428` | `VL_URL` in `config/settings.env`, plus `alerting/vmalert-logs.yaml` |
+| `vmalertmanager-vmalertmanager:9093` | `alerting/vmalert.yaml` and `alerting/vmalert-logs.yaml` |
+
+### Step 2. Check the Alertmanager settings
+
+Alertmanager must load every `VMAlertmanagerConfig` and accept alerts from all namespaces:
 
 ```bash
-# 1. Secret
+kubectl -n monitoring get vmalertmanager -o yaml | grep -E 'selectAllByDefault|disableNamespaceMatcher'
+```
+
+Both must be `true`. Without `disableNamespaceMatcher`, alerts from any namespace other than `monitoring` are silently dropped. Add them to your `VMAlertmanager` if they are missing:
+
+```yaml
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMAlertmanager
+metadata:
+  name: vmalertmanager
+  namespace: monitoring
+spec:
+  replicaCount: 1
+  selectAllByDefault: true
+  disableNamespaceMatcher: true
+```
+
+`VMAgent` also needs `selectAllByDefault: true`, so that it scrapes the agent. Otherwise you will receive a false `AIAgentDown` email.
+
+### Step 3. Download the project
+
+```bash
+git clone https://github.com/cooloo9871/ai-observability-agent.git
+cd ai-observability-agent
+```
+
+### Step 4. Create the Secrets
+
+The values are read from a prompt, so they do not end up in your shell history.
+
+```bash
+# LLM API key (enter any text if your LLM does not need one)
 read -rsp 'LLM API key: ' K && echo
 kubectl -n monitoring create secret generic ai-agent-llm --from-literal=api-key="$K"; unset K
-# Gmail 應用程式密碼沿用 alertmanager-gmail-auth（key: password）
 
-# 2. 設定
-cp config/settings.env.example config/settings.env    # 填入 LLM 網址、模型、信箱
-
-# 3. 部署 agent
-kubectl apply -k .
-kubectl -n monitoring logs deploy/ai-agent
-
-# 4. 告警規則與路由（先把 vmalertmanagerconfig.yaml 的 your.email@gmail.com 換成實際信箱）
-kubectl apply -f alerting/
+# Gmail app password: 16 characters, without spaces
+read -rsp 'Gmail app password: ' P && echo
+kubectl -n monitoring create secret generic alertmanager-gmail-auth --from-literal=password="$P"; unset P
 ```
 
-`alerting/vmalert.yaml` 會取代既有的 `vmalert`，讓它略過帶有 `datasource: vlogs` label 的規則；那些規則由 `vmalert-logs` 執行。
+Skip the second command if `alertmanager-gmail-auth` already exists.
 
-## 測試
+### Step 5. Connect your LLM
 
 ```bash
-python3 -m unittest discover -s tests
+cp config/settings.env.example config/settings.env
+vi config/settings.env
+```
 
-kubectl apply -f tests/faulty-apps.yaml     # 四種故障，約 5 分鐘內會收到分析信
+| Setting | Value |
+|---|---|
+| `LLM_URL` | Base URL of the API. The agent appends `/chat/completions`. |
+| `LLM_MODEL` | Model name, exactly as the API lists it |
+| `SMTP_USER` | Gmail account that owns the app password |
+| `MAIL_TO` | Recipients, separated by commas |
+
+Typical `LLM_URL` values:
+
+| LLM server | `LLM_URL` |
+|---|---|
+| Open WebUI | `https://your-openwebui.example.com/api` |
+| vLLM | `http://your-vllm.example.com:8000/v1` |
+| Ollama | `http://your-ollama.example.com:11434/v1` |
+
+The URL must be reachable from inside the cluster, so `localhost` will not work. `config/settings.env` is ignored by Git.
+
+### Step 6. Deploy the agent
+
+```bash
+kubectl apply -k .
+kubectl -n monitoring rollout status deploy/ai-agent
+```
+
+### Step 7. Check every connection
+
+```bash
+kubectl -n monitoring exec -i deploy/ai-agent -- python - < scripts/check_connections.py
+```
+
+Continue only when all five lines say `OK`:
+
+```
+OK    VictoriaMetrics: 130 pods
+OK    VictoriaLogs: receiving Kubernetes logs
+OK    Kubernetes API: 6 nodes
+OK    LLM: your-model supports tool calling
+OK    SMTP: login succeeded
+```
+
+### Step 8. Connect the alerts to the agent
+
+> **Warning:** this replaces any existing `VMAlert` named `vmalert` and any `VMAlertmanagerConfig` named `alert-gmail-config`. Back them up first:
+>
+> ```bash
+> kubectl -n monitoring get vmalert,vmalertmanagerconfig -o yaml > alerting-backup.local.yaml
+> ```
+>
+> If another `VMAlertmanagerConfig` already emails the same alerts, remove that route. Otherwise you will receive two emails per alert.
+
+Set your address, then apply the rules and the routing:
+
+```bash
+sed -i 's/your.email@gmail.com/you@gmail.com/g' alerting/vmalertmanagerconfig.yaml   # use your own address
+kubectl apply -f alerting/
+kubectl -n monitoring get vmalert,vmrule,vmalertmanagerconfig
+```
+
+Every resource should become `operational`. This step creates:
+
+| File | Content |
+|---|---|
+| `vmrule-generic.yaml` | Alerts for Pods, workloads, Nodes, storage, scrape targets and error logs |
+| `vmrule-logs.yaml` | Counts error logs per container |
+| `vmalert.yaml` | Runs the metric rules |
+| `vmalert-logs.yaml` | Runs the log rules against VictoriaLogs |
+| `vmalertmanagerconfig.yaml` | Sends all alerts to the agent, and only `AIAgentDown` directly to Gmail |
+
+### Step 9. Test it end to end
+
+Deploy four broken workloads. You should receive an analysis email after about 5 minutes:
+
+```bash
+kubectl apply -f tests/faulty-apps.yaml
+kubectl -n monitoring logs deploy/ai-agent -f
+```
+
+Clean up afterwards:
+
+```bash
 kubectl delete -f tests/faulty-apps.yaml
 ```
 
-### 故障情境測試
+The installation is complete.
 
-`tests/e2e` 會在測試叢集製造 49 種故障（啟動、設定、健康檢查、資源、排程、儲存、權限、網路、Job、發版等），用真正觸發的告警讓 AI 分析，再於隔離的 Pod 中執行它給的指令，確認服務是否恢復。**請勿在正式環境執行。**
+## Troubleshooting
+
+| Symptom | What to check |
+|---|---|
+| Pod stays in `ContainerCreating` | A Secret from step 4 is missing |
+| Pod restarts and logs `缺少設定` ("missing settings") | The listed values are empty in `config/settings.env` or in a Secret |
+| `FAIL LLM` with HTTP 401 | The API key is wrong. Update the Secret, then run `kubectl -n monitoring rollout restart deploy/ai-agent` |
+| `FAIL LLM` with HTTP 404 | `LLM_URL` is wrong. Do not include `/chat/completions` |
+| `FAIL SMTP` | Use an app password, not the Gmail login password |
+| Alerts fire but no email arrives | Check the settings in step 2, then the agent log. `不需處理，不寄信` means the AI decided no action was needed |
+| `AIAgentDown` email although the agent is running | VMAgent is not scraping the agent. See step 2 |
+
+## Configuration
+
+| Goal | Change |
+|---|---|
+| Ignore some namespaces | `EXCLUDE_NAMESPACES` in `config/settings.env`, for example `test-*,dev` |
+| Change or disable the patrol | `PATROL_INTERVAL`, in seconds. `0` disables it |
+| Change how long repeats are suppressed | `DEDUPE_SECONDS`, 4 hours by default |
+| Use another SMTP server | `SMTP_HOST` and `SMTP_PORT` (STARTTLS). Also update `alerting/vmalertmanagerconfig.yaml` |
+| Tell the AI what is normal in your environment | `config/knowledge.md` |
+| Teach the AI how your team fixes things | `config/runbook.md` |
+| Add metric or log queries | `config/queries.toml` |
+
+Apply changes with `kubectl apply -k .`. The Pod restarts automatically and no new image is needed. Do not put passwords in these files.
+
+## Upgrade
 
 ```bash
-python3 tests/e2e/run.py up       # 等約 13 分鐘讓告警觸發
-python3 tests/e2e/run.py eval     # 需要 ai-agent-eval Deployment（與 ai-agent 相同，但 command 改為 sleep infinity）
+git stash            # keep your local edits
+git pull
+git stash pop
+kubectl apply -k .
+kubectl apply -f alerting/
+```
+
+## Uninstall
+
+```bash
+kubectl delete -f alerting/        # also removes the VMAlert named vmalert
+kubectl delete -k .
+kubectl -n monitoring delete secret ai-agent-llm
+```
+
+Then restore your previous alerting from the backup made in step 8, if you had any.
+
+## Known limitations
+
+- The AI can be wrong. Review every suggested command before running it.
+- Workloads deliberately scaled to 0 are not treated as a problem. Add an `absent(up{...})` rule for critical services.
+- Deduplication is kept in memory, so run only one replica. A restart clears it.
+- A problem that is not fixed is reported again about once a day.
+- While the agent is down, only the `AIAgentDown` email is sent. Alertmanager resends alerts that are still firing after it recovers.
+- `PVCAlmostFull` needs a storage driver that reports volume usage. `local-path` does not.
+
+## Development
+
+| Path | Content |
+|---|---|
+| `agent/` | The agent, using only the Python standard library |
+| `config/` | Queries, environment notes, repair runbook and settings |
+| `deploy/` | RBAC, Deployment, Service and NetworkPolicy |
+| `alerting/` | Alert rules and routing |
+| `scripts/` | Connection check and query validation |
+| `tests/` | Unit tests, faulty workloads and end-to-end scenarios |
+
+```bash
+python3 -m unittest discover -s tests
+```
+
+`tests/e2e` creates 49 kinds of Kubernetes faults, lets the agent analyze the real alerts, runs the suggested commands in an isolated Pod and checks whether the workload recovers. **Never run it in production.** The `eval` step needs a Deployment named `ai-agent-eval`: a copy of `ai-agent` whose command is `sleep infinity`.
+
+```bash
+python3 tests/e2e/run.py up       # wait about 13 minutes for the alerts
+python3 tests/e2e/run.py eval
 python3 tests/e2e/run.py fix
 python3 tests/e2e/run.py report
 python3 tests/e2e/run.py down
 ```
 
-## 調整
+Images are published to `ghcr.io/cooloo9871/ai-observability-agent` for amd64 and arm64. Pushing a `v*` tag runs the tests and publishes a new version:
 
-| 想做的事 | 修改 |
-|---|---|
-| 不監控某些 namespace | `settings.env` 的 `EXCLUDE_NAMESPACES` |
-| 更換巡檢頻率，或關閉巡檢 | `PATROL_INTERVAL`（秒，0 為關閉） |
-| 支援新的指標或 log 查詢 | `config/queries.toml` |
-| 告訴 AI 某些現象是正常的 | `config/knowledge.md` |
-| 讓 AI 採用團隊的修復做法 | `config/runbook.md` |
-
-以上都是設定，不需要重新建置 image，改完執行 `kubectl apply -k .`，Pod 會自動更新。
-
-## 已知限制
-
-- 刻意縮到 0 的服務不算異常，重要服務請另外加 `absent(up{...})` 規則。
-- 去重紀錄存在記憶體中，重啟後會清空，因此只能執行一個副本。
-- 同一事件預設 4 小時內不重複寄信，嚴重程度升高時除外；一直未處理則每天提醒一次。
-- agent 停止運作期間不會收到其他告警信，恢復後由 Alertmanager 重新送出仍在發生的告警。
-- AI 的結論可能有誤，執行建議指令前請先確認。
+```bash
+git tag v0.1.4 && git push origin v0.1.4
+# then update the image tag in deploy/deployment.yaml
+```
 
 ## License
 
