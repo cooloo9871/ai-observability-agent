@@ -14,4 +14,4 @@ spec:
       rules:
         - record: log_errors:count5m
           expr: |
-            _time:5m (level:~"(?i)^(error|err|fatal|critical|panic)$" or (level:"" !"level=info" !"level=warn" !"level=debug" _msg:(contains_any(ERROR,FATAL,CRITICAL,PANIC,Traceback,Exception) or "level=error" or "level=fatal" or "[error]" or "[crit]" or ~"^[EF][0-9]{4} "))) | format "<kubernetes.pod_namespace>" as namespace | format "<kubernetes.container_name>" as container | stats by (namespace, container) count() as errors
+            _time:5m (level:~"(?i)^(error|err|fatal|critical|panic)$" or (level:"" !"level=info" !"level=warn" !"level=debug" _msg:(contains_any(ERROR,FATAL,CRITICAL,PANIC,Traceback,Exception) or "level=error" or "level=fatal" or "[error]" or "[crit]" or ~"^[EF][0-9]{4} "))) | format "<kubernetes.pod_namespace>" as namespace | format "<kubernetes.container_name>" as container | stats by (cluster, namespace, container) count() as errors

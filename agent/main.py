@@ -8,10 +8,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import analyze
 import clients
+import cluster
 import collect
 import notify
 import settings
-from incidents import Incidents, names, where
+from incidents import Incidents, names, scope, where
 from mask import mask
 
 log = logging.getLogger("agent")
@@ -22,13 +23,13 @@ patrol_known = Incidents(settings.PATROL_REPEAT_SECONDS)
 
 
 class Batcher:
-    """同一 namespace 的告警先累積 wait 秒，再一起交給 worker。"""
+    """同一叢集、同一 namespace 的告警先累積 wait 秒，再一起交給 worker。"""
     def __init__(self, wait, clock=time.monotonic):
         self.wait, self.clock, self.groups, self.lock = wait, clock, {}, threading.Lock()
 
     def add(self, alert):
         lb = alert["labels"]
-        key = where(lb) or "/".join(sorted(names(lb)))
+        key = (*scope(lb), "" if where(lb) else "/".join(sorted(names(lb))))
         with self.lock:
             first, alerts = self.groups.setdefault(key, (self.clock(), []))
             if len(alerts) < 50 and all(a["labels"] != lb for a in alerts):
@@ -114,7 +115,7 @@ def report(fallback_title, level, context, task, sections, still_needed=None):
     except Exception as e:
         stats["analysis_failed"] += 1
         log.error("AI 分析失敗: %s", e)
-    title = str((result or {}).get("title") or fallback_title)
+    title = notify.label_names(str((result or {}).get("title") or fallback_title), sections)
     log.info("分析完成 title=%r ok=%s steps=%d sec=%.1f", mask(title), bool(result), len(steps), time.monotonic() - start)
     if result:
         log.info("分析結論 %s", mask(json.dumps({"result": result, "steps": steps}, ensure_ascii=False)))
@@ -128,8 +129,9 @@ def report(fallback_title, level, context, task, sections, still_needed=None):
     if still_needed and not still_needed():
         log.info("分析期間對象已全部刪除，不寄信 title=%r", mask(title))
         return False, None
-    text, page = notify.render(title, context, result, sections)
-    subject = notify.unify_terms(mask(f"[{level}] {title}" if result else f"[{level}｜AI 分析失敗] {title}"))
+    c = cluster.current() or notify.NO_CLUSTER
+    text, page = notify.render(title, context, result, sections, cluster.current())
+    subject = f"[{level}][{c}] " + notify.unify_terms(mask(title if result else f"AI 分析失敗：{title}"))
     for attempt in range(3):
         try:
             notify.send(subject, text, page)
@@ -159,9 +161,45 @@ def samples(alerts, limit=4):
     return out[:limit]
 
 
+def locations(labels_list, limit=5):
+    """告警對象的位置，放進信件與 LLM 的資料。"""
+    out, prefix = [], f"叢集 {cluster.current()}" if cluster.current() else notify.NO_CLUSTER
+    for lb in labels_list[:20]:
+        try:
+            x = collect.locate(lb)
+        except Exception:   # 查不到不影響分析
+            x = ""
+        x = f"{prefix} / {x}" if x else prefix
+        if x not in out:
+            out.append(x)
+    if len(out) > 1:
+        out = [x for x in out if x != prefix]
+    return "\n".join(out[:limit] + [f"…另有 {len(out) - limit} 個"] * (len(out) > limit))
+
+
+def place_sections(labels_list):
+    """對象位置；查不到 K8s 狀態時加上提醒，讓收信的人知道分析依據不完整。"""
+    out = [(notify.PLACE, locations(labels_list))]
+    if not cluster.current():
+        return out + [(notify.NOTE, "這個告警規則沒有保留 cluster 標籤，所屬叢集由 AI 判斷，執行指令前請先確認。建議在規則的 by (...) 加上 cluster。")]
+    try:
+        clients.k8s_state("namespace")
+    except Exception as e:
+        log.warning("查不到 K8s 狀態: %s", e)
+        out.append((notify.NOTE, f"查不到 K8s 物件與 Events，這次只根據 metrics 和 log 分析，結果可能不完整。原因：{e}"))
+    return out
+
+
+def cluster_hint():
+    c = cluster.current()
+    if c:
+        return f"叢集：{c}（所有查詢都只會看到這個叢集的資料；K8s 狀態約每分鐘更新一次）\n"
+    return f"這個告警沒有標示叢集，現有叢集：{'、'.join(sorted(cluster.known()))}。呼叫工具時用 cluster 參數指定叢集，找出是哪一個，並在 summary 寫明。\n"
+
+
 def prepare(alerts):
     """收集資料，回傳 (告警說明, 給 LLM 的任務, 基本資料)。"""
-    queries, sections = collect.load_queries(), []
+    queries, sections = collect.load_queries(), place_sections([a["labels"] for a in alerts])
     for a in samples(alerts):
         kind, part = collect.collect(a, queries)
         tag = "/".join(sorted(names(a["labels"]), key=len)[-1:])
@@ -175,11 +213,17 @@ def prepare(alerts):
         if text:
             sections.append((f"告警規則 {name}", text))
     context = describe(alerts)
-    task = (f"現在時間（UTC）：{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}\n請分析以下告警：\n{context}")
+    task = (f"現在時間（UTC）：{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}\n{cluster_hint()}請分析以下告警：\n{context}")
     return context, task, sections
 
 
 def handle(alerts):
+    """alerts 都屬於同一個叢集。"""
+    with cluster.use(cluster.of(alerts[0]["labels"])):
+        _handle(alerts)
+
+
+def _handle(alerts):
     alerts = [a for a in alerts if not known.known(a["labels"])]   # 等待期間可能已被其他事件涵蓋
     alerts = drop_gone(alerts)
     if not alerts:
@@ -214,8 +258,17 @@ def covered(labels, alerts):
 
 
 def patrol():
-    """執行巡檢查詢，排除已經在告警的項目，有新異常才分析。"""
+    """每個叢集分開巡檢，一個叢集最多一封信。回傳發現的異常數。"""
     stats["patrols"] += 1
+    total = 0
+    for name in sorted(cluster.known()) or [""]:
+        with cluster.use(name):
+            total += _patrol(name)
+    return total
+
+
+def _patrol(name):
+    """執行巡檢查詢，排除已經在告警的項目，有新異常才分析。"""
     found = []
     try:
         alerts = alerting_now()
@@ -230,24 +283,25 @@ def patrol():
             stats["patrol_failed"] += 1
             continue
         for labels, value in rows:
+            labels = {**labels, "cluster": name} if name else labels
             if excluded(labels) or covered(labels, alerts):
                 continue
             if not known.known(labels) and not patrol_known.known(labels) and not collect.gone(labels):
                 found.append((c["title"], labels, value))
     if not found:
-        log.info("巡檢完成，沒有新的異常")
+        log.info("巡檢完成，沒有新的異常 cluster=%s", name)
         return 0
     stats["patrol_findings"] += len(found)
     by = {}
     for title, labels, value in found:
         by.setdefault(title, []).append((labels, value))
     context = "\n\n".join(f"{t}：\n{collect.fmt_metrics(r, 15)}" for t, r in by.items())
-    queries, sections = collect.load_queries(), []
+    queries, sections = collect.load_queries(), place_sections([lb for _, lb, _ in found])
     for title, labels, _ in found[:4]:
         _, part = collect.collect({"labels": labels}, queries)
         sections += [(f"{labels.get('pod') or labels.get('container') or labels.get('node') or ''} {t}".strip(), x) for t, x in part]
     done, result = report(f"巡檢發現 {len(found)} 項異常", "巡檢", context,
-                          f"現在時間（UTC）：{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}\n"
+                          f"現在時間（UTC）：{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}\n{cluster_hint()}"
                           f"定時巡檢發現以下異常，請判斷哪些需要處理、哪些可能互相有關：\n{context}", sections)
     if done:
         patrol_known.record([lb for _, lb, _ in found])
@@ -272,6 +326,14 @@ def worker():
             log.exception("處理失敗")
 
 
+def state_age():
+    """各叢集的 K8s 狀態多久沒更新，供 K8sStateStale 告警使用。"""
+    try:
+        return [f'ai_agent_k8s_state_age_seconds{{target_cluster="{c}"}} {max(0, time.time() - at):.0f}' for c, (at, _) in clients.k8s_sync().items()]
+    except clients.QueryError:
+        return []
+
+
 class Handler(BaseHTTPRequestHandler):
     def _reply(self, code, body, ctype="application/json"):
         data = body.encode()
@@ -285,7 +347,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/healthz":
             self._reply(200, '{"status":"ok"}')
         elif self.path == "/metrics":
-            lines = [f"ai_agent_{k}_total {v}" for k, v in stats.items()] + [f"ai_agent_queue_length {len(batches)}"]
+            lines = [f"ai_agent_{k}_total {v}" for k, v in stats.items()] + [f"ai_agent_queue_length {len(batches)}"] + state_age()
             self._reply(200, "\n".join(lines) + "\n", "text/plain")
         else:
             self._reply(404, '{"error":"not found"}')
@@ -310,12 +372,14 @@ def main():
     for name in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"):
         logging.addLevelName(getattr(logging, name), name.lower())  # 小寫，與 log 規則的等級判斷一致
     logging.basicConfig(level=logging.INFO, format="level=%(levelname)s msg=%(message)s")
-    missing = [k for k in ("LLM_URL", "LLM_MODEL", "LLM_API_KEY", "SMTP_USER", "SMTP_PASSWORD", "MAIL_TO") if not getattr(settings, k)]
+    missing = [k for k in ("LLM_URL", "LLM_MODEL", "LLM_API_KEY", "SMTP_USER", "SMTP_PASSWORD", "MAIL_TO", "CLUSTER_NAME") if not getattr(settings, k)]
     if missing:
         raise SystemExit("缺少設定: " + ", ".join(missing))
+    if not cluster.VALID.match(settings.CLUSTER_NAME):
+        raise SystemExit("CLUSTER_NAME 格式不正確，只能使用英數字、-、_、.")
     collect.load_queries()
     threading.Thread(target=worker, daemon=True).start()
-    log.info("AI agent 啟動 model=%s patrol=%ss", settings.LLM_MODEL, settings.PATROL_INTERVAL)
+    log.info("AI agent 啟動 cluster=%s model=%s patrol=%ss", settings.CLUSTER_NAME, settings.LLM_MODEL, settings.PATROL_INTERVAL)
     ThreadingHTTPServer(("", settings.PORT), Handler).serve_forever()
 
 

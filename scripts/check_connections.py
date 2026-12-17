@@ -5,9 +5,11 @@ Usage: kubectl -n monitoring exec -i deploy/ai-agent -- python - < scripts/check
 import smtplib
 import ssl
 import sys
+import time
 
 sys.path.insert(0, "/app")
 import clients  # noqa: E402
+import cluster  # noqa: E402
 import settings as s  # noqa: E402
 
 
@@ -23,7 +25,10 @@ def logs():
 
 
 def kubernetes():
-    return f"{len(clients.k8s_get('/api/v1/nodes')['items'])} nodes"
+    sync, names = clients.k8s_sync(), cluster.known()
+    old = [c for c in names if time.time() - sync.get(c, (0, {}))[0] > clients.STATE_MAX_AGE]
+    assert not old, f"no recent state from {', '.join(sorted(old))}; check the k8s-state-collector in that cluster, and that CLUSTER_NAME matches the cluster label of its metrics"
+    return "receiving state from " + ", ".join(sorted(names))
 
 
 def llm():
@@ -42,7 +47,7 @@ def smtp():
 
 
 failed = False
-for name, check in (("VictoriaMetrics", metrics), ("VictoriaLogs", logs), ("Kubernetes API", kubernetes), ("LLM", llm), ("SMTP", smtp)):
+for name, check in (("VictoriaMetrics", metrics), ("VictoriaLogs", logs), ("Kubernetes state", kubernetes), ("LLM", llm), ("SMTP", smtp)):
     try:
         print(f"OK    {name}: {check()}")
     except Exception as e:

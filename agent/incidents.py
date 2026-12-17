@@ -3,6 +3,8 @@ import re
 import threading
 import time
 
+import cluster
+
 RANK = {"critical": 2}
 _DEPLOY_POD = re.compile(r"^(.+)-[bcdfghjklmnpqrstvwxz2456789]{5,10}-[a-z0-9]{5}$")
 _STS_POD = re.compile(r"^(.+)-\d+$")
@@ -20,6 +22,11 @@ def workload_of(pod):
 
 def where(labels):
     return labels.get("namespace") or ""
+
+
+def scope(labels):
+    """(叢集, namespace)：不同叢集的同名對象是不同事件。"""
+    return cluster.of(labels), where(labels)
 
 
 def names(labels):
@@ -44,23 +51,26 @@ class Incidents:
 
     def known(self, labels):
         """已經處理過就回傳 True；嚴重程度升高時視為新事件。"""
+        s = scope(labels)
         with self.lock:
             now = self.clock()
             self.seen = {k: v for k, v in self.seen.items() if now - v[0] < self.ttl}
-            return any(self.seen.get((where(labels), n), (0, 0))[1] >= rank(labels) for n in names(labels))
+            return any(self.seen.get((s, n), (0, 0))[1] >= rank(labels) for n in names(labels))
 
     def record(self, labels_list, related=(), level=None):
-        """related：LLM 指出同一根因影響的對象，格式為 namespace/name。"""
+        """related：LLM 指出同一根因影響的對象，格式為 namespace/name。labels_list 必須屬於同一個叢集。"""
+        scopes = [scope(x) for x in labels_list]
+        c = scopes[0][0] if scopes else ""
         with self.lock:
             now = self.clock()
             level = level or max([rank(x) for x in labels_list], default=1)
-            keys = {(where(x), n) for x in labels_list for n in names(x)}
-            for x in labels_list:   # Pod 告警的 container 名稱也記下，供只有 container 的 log 告警比對
+            keys = {(s, n) for s, x in zip(scopes, labels_list) for n in names(x)}
+            for s, x in zip(scopes, labels_list):   # Pod 告警的 container 名稱也記下，供只有 container 的 log 告警比對
                 if x.get("container"):
-                    keys.add((where(x), x["container"]))
+                    keys.add((s, x["container"]))
             for r in list(related)[:15]:
                 parts = str(r).strip().split("/")
                 if len(parts) == 2 and all(parts):
-                    keys |= {(parts[0], parts[1]), (parts[0], workload_of(parts[1]))}
+                    keys |= {((c, parts[0]), parts[1]), ((c, parts[0]), workload_of(parts[1]))}
             for k in keys:
                 self.seen[k] = (now, max(level, self.seen.get(k, (0, 0))[1]))

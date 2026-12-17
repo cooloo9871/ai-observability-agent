@@ -25,3 +25,5 @@
 - 沒有上層 Deployment 的 Pod：除了 image 之外幾乎都不能直接修改。先用 kubectl -n <namespace> get pod <name> -o yaml 匯出，修改後刪除再 apply。
 - probe 設定錯誤：改成檢查服務真正的 port 或健康檢查路徑，不知道就用 <說明> 表示。不要改成永遠成功（例如 exit 0、true），那只是把問題蓋掉。
 - DNS 解析不到某個主機名稱：先看這個名稱來自哪個 env、ConfigMap 或程式參數，判斷是不是打錯字或漏了網域（尤其是 https 的外部網址）。沒有證據時不要認定是少部署了一個 Service。
+- K8sStateStale：到該叢集檢查 kubectl -n monitoring get pod -l app.kubernetes.io/name=k8s-state-collector 和它的 log，通常是 Pod 沒在跑，或連不到中央的 VictoriaLogs。
+- ClusterMetricsMissing：該叢集的 vmagent 停了、連不到中央的 VictoriaMetrics，或整個叢集離線。先確認叢集本身是否正常，再看 vmagent 的 log。

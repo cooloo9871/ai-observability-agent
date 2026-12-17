@@ -1,4 +1,4 @@
-"""讀取 Kubernetes 物件並精簡成適合給 LLM 看的內容。不支援 Secret 與 ConfigMap。"""
+"""讀取 Kubernetes 物件（資料來自 VictoriaLogs，由各叢集的 collector 送入）並精簡成適合給 LLM 看的內容。不支援 Secret 與 ConfigMap。"""
 import json
 
 import clients
@@ -23,16 +23,28 @@ CLUSTER_SCOPED = {"node", "persistentvolume", "namespace", "storageclass"}
 def fetch(kind, namespace=None, name=None, selector=None):
     if kind not in KINDS:
         raise clients.QueryError(f"不支援的 kind: {kind}，可用: {', '.join(sorted(KINDS))}")
-    base, plural = KINDS[kind]
-    path = base
-    if namespace and kind not in CLUSTER_SCOPED:
-        path += f"/namespaces/{namespace}"
-    elif name and kind not in CLUSTER_SCOPED:
+    if kind in CLUSTER_SCOPED:
+        namespace = None
+    elif name and not namespace:
         raise clients.QueryError(f"查詢單一 {kind} 必須指定 namespace")
-    path += "/" + plural + (f"/{name}" if name else "")
-    params = {"labelSelector": selector} if selector else None
-    d = clients.k8s_get(path, params)
-    return d if name else d.get("items", [])
+    want = _parse_selector(selector)
+    got = clients.k8s_state(kind, namespace, name)
+    if name:
+        if not got:
+            raise clients.QueryError(f"HTTP 404: {kind} {name} 不存在")
+        return got[0]
+    return [o for o in got if want.items() <= (o["metadata"].get("labels") or {}).items()]
+
+
+def _parse_selector(selector):
+    """只支援 key=value，多個條件用逗號分隔。"""
+    out = {}
+    for part in filter(None, (selector or "").split(",")):
+        k, eq, v = part.replace("==", "=").partition("=")
+        if not eq or k.endswith("!") or "(" in part:
+            raise clients.QueryError("label_selector 只支援 key=value，多個條件用逗號分隔")
+        out[k.strip()] = v.strip()
+    return out
 
 
 def slim(obj):

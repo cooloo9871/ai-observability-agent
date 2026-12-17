@@ -1,0 +1,11 @@
+# 在「其他叢集」安裝收集器：修改下面兩個值後，對該叢集執行 kubectl apply -k remote-cluster/
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: monitoring
+resources:
+  - ../collector
+configMapGenerator:
+  - name: k8s-state-collector-settings
+    literals:
+      - CLUSTER_NAME=cluster-b                       # 必須與該叢集 vmagent 的 externalLabels.cluster 相同
+      - VL_URL=http://central-victorialogs:9428      # 該叢集連得到的中央 VictoriaLogs 網址

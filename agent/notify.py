@@ -16,6 +16,10 @@ def is_read_only(cmd):
     return all(READ_ONLY.match(p) and not re.search(r"[;&`>]|\$\(|\|\s*(xargs|sh|bash|kubectl)", p) for p in parts)
 
 
+NO_CLUSTER = "未標示叢集"
+NOTE = "注意"
+PLACE = "對象"   # 由程式查 K8s 得到的告警對象位置
+
 # 信件中固定使用英文的名詞，不論 LLM 怎麼寫都會統一
 TERMS = {"容器": "container", "節點": "Node", "映像檔": "image", "命名空間": "namespace", "名稱空間": "namespace"}
 
@@ -29,12 +33,36 @@ def unify_terms(text):
     return text
 
 
+def label_names(title, sections):
+    """標題提到告警對象卻沒寫類型時補上，例如 app 連不到 DB -> container app 連不到 DB。"""
+    place = next((x for t, x in sections if t == PLACE), "")
+    kinds = {}
+    for part in re.split(r" / |\n", place):
+        kind, _, names = part.partition(" ")
+        for n in names.split("、"):
+            if n and not kind.startswith("…"):
+                kinds.setdefault(n, kind)
+    for n in sorted(kinds, key=len, reverse=True):
+        m = re.search(rf"(?<![\w./-]){re.escape(n)}(?![\w./-])", title, flags=re.A)
+        if m and not re.search(r"(namespace|Deployment|StatefulSet|DaemonSet|ReplicaSet|Job|Pod|container|Service|HPA|PVC|Node|ConfigMap|叢集|主機名稱|image)\s*$", title[:m.start()], flags=re.I):
+            head = title[:m.start()]
+            title = head + (" " if re.search(r"[\w]$", head) else "") + f"{kinds[n]} {title[m.start():]}"
+    return title
+
+
 def _list(v):
     return v if isinstance(v, list) else [v] if v else []
 
 
-def _solution(result):
-    out = []
+def _with_context(cmd, cluster):
+    """設定 KUBECTL_CONTEXT=true 時，在 kubectl 後面加上 --context。"""
+    if not cluster or not settings.KUBECTL_CONTEXT or "--context" in cmd:
+        return cmd
+    return re.sub(r"(^|[|;&(]\s*|\n)kubectl(?= )", rf"\1kubectl --context {cluster}", cmd)
+
+
+def _solution(result, cluster=None):
+    out = [f"# 以下指令請在叢集 {cluster} 執行"] if cluster and "kubectl" in str(result.get("solution")) else []
     for i, x in enumerate(_list(result.get("solution")), 1):
         x = x if isinstance(x, dict) else {"step": str(x)}
         out.append(f"{i}. {x.get('step', '')}")
@@ -44,17 +72,18 @@ def _solution(result):
                 out.append(f"# 注意：這個指令沒有通過自動檢查（{x['check'][:150]}）")
             if not is_read_only(cmd):
                 out.append("# 會變更環境，執行前請確認")
-            out.append(cmd + "\n")   # 不縮排，多行指令才能直接複製執行
+            out.append(_with_context(cmd, cluster) + "\n")   # 不縮排，多行指令才能直接複製執行
     return "\n".join(out).rstrip()
 
 
-def render(title, context, result, sections):
+def render(title, context, result, sections, cluster=None):
     """回傳 (純文字, HTML)。result 為 None 代表 AI 分析失敗，改附上查到的原始資料。"""
     if result:
-        blocks = [("問題", str(result.get("summary", ""))),
+        blocks = [(t, x) for t, x in sections if t in (PLACE, NOTE)]
+        blocks += [("問題", str(result.get("summary", ""))),
                   (f"原因（AI 信心：{result.get('confidence', '未提供')}）", str(result.get("root_cause", ""))),
-                  ("解決方法", _solution(result)),
-                  ("確認已修復", str(result.get("verify") or ""))]   # 判斷依據只寫進 log
+                  ("解決方法", _solution(result, cluster)),
+                  ("確認已修復", _with_context(str(result.get("verify") or ""), cluster))]   # 判斷依據只寫進 log
     else:
         blocks = [("AI 分析失敗", "以下是系統查到的原始資料，請人工判斷。"), ("觸發的告警", context)]
         blocks += [(t, x[:2500]) for t, x in sections]

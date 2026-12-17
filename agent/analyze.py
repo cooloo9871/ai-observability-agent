@@ -1,4 +1,5 @@
 """第二段：LLM 看完基本資料後，自行決定還要查什麼，最後輸出結論。"""
+import copy
 import json
 import logging
 import re
@@ -6,6 +7,7 @@ import time
 
 import check
 import clients
+import cluster
 import k8s
 import settings
 from collect import fmt_logs, fmt_metrics
@@ -23,6 +25,11 @@ SYSTEM = """你是資深 Kubernetes 維運工程師，負責分析告警的根�
 - 用台灣工程師平常講話的口語寫，像在跟同事說明，句子簡短直接。例如「連不到 mysql」「image 打錯了」「記憶體給太少」「先把它砍掉重建」。不要用公文或翻譯腔，例如「進行調整」「予以」「該服務」「處於…狀態」。
 - 使用台灣用詞：設定、記憶體、程式、網路、重開、預設、資訊。不要用中國用語：配置、內存、程序、網絡、重啟動、默認、信息。
 - Kubernetes 名詞一律保留英文，不要翻成中文：namespace、Pod、Deployment、StatefulSet、Service、Node、container、image、label、selector、Secret、ConfigMap、PVC、StorageClass、probe、request、limit。尤其不要寫「命名空間」「容器」「映像檔」「節點」。
+- 提到任何名稱時，前面一定要寫它是什麼，讓沒看過這個服務的人也看得懂。title、summary、root_cause、solution 的 step 都一樣：
+  K8s 物件寫「類型 名稱」，例如 namespace shop、Deployment api、container app、Service mysql、ConfigMap api-config；第一次提到時帶出所屬關係，例如「namespace shop 的 Deployment api（container app）」。
+  不是 K8s 物件的也要講清楚，例如：外部網址、主機名稱、image、環境變數、資料庫名稱、檔案。從 log 看到的主機名稱，沒查到同名 Service 就寫「主機名稱 xxx」，不要寫成「xxx 服務」；並說明是哪個物件在連它，以及這個設定可能來自哪個 ConfigMap 或環境變數。
+  名稱的類型以查到的資料為準（「對象」那一段是系統查到的正確位置），container 名稱不等於 Deployment 名稱。
+  不好：「meme 連不到 foo」；好：「Deployment web 連不到主機名稱 foo：網址可能打錯」
 - 告警沒有 namespace 或對象時，先看告警規則的 query，拿掉彙總後改用 by (namespace, service) 或 by (namespace, pod) 查詢，找出是哪個服務，再查它的 log 和狀態。
 - 一次收到多個告警時，找出共同的根本原因，合併成一個結論；真的無關才分開說明。
 - 讀者要的是「怎麼解決」。solution 依執行順序寫 1 到 5 步，每一步都要能改變現況、往修好問題前進。查看類指令（get、describe、logs）只放在 verify，不要放進 solution；資料不足時先用工具查清楚再下結論。
@@ -32,12 +39,13 @@ SYSTEM = """你是資深 Kubernetes 維運工程師，負責分析告警的根�
 - command 要能直接執行；需要人決定的值用 <說明> 表示。沒有合適的指令就留空字串，不可編造。不要寫會讀取 Secret 內容的指令。
 - 原因無法確定時，solution 改寫最有效的排查步驟，並在 root_cause 說明缺少什麼資訊。
 - solution 只寫一套你最推薦的做法，照順序全部執行就能修好。不要把「或者」「如果不要這樣」的替代方案列成步驟。
+- 指令不要加 --context，系統會依叢集自動處理。不要建議到其他叢集操作。
 - 不要用 kubectl edit，它無法直接複製執行。改用 patch、set 或 apply；看不到原本內容（例如 ConfigMap）時才可以用 edit。
 - title 要寫出原因，不要只寫現象。不好：「app 一直 CrashLoopBackOff」；好：「app 連不到 DB：密碼錯誤」。
 - needs_action：值班工程師需要做任何處理就填 true。只有確定是正常現象、已自行恢復，或與平常水準相同時才填 false；不確定時填 true。
 
 你只有唯讀工具。需要更多資料時呼叫工具；完成後只輸出一個 JSON 物件，不要有其他文字：
-{"title":"30 字內說明問題，會當成信件主旨","needs_action":true,"summary":"一到兩句說明發生什麼事與影響","root_cause":"最可能的根本原因","confidence":"高|中|低","solution":[{"step":"要做什麼","command":"kubectl ..."}],"verify":"確認已修復的指令","evidence":["最關鍵的證據，最多 4 項"],"related":["受同一根本原因影響的對象，格式 namespace/name，包含根因所在的對象"]}
+{"title":"40 字內說明問題，會當成信件主旨","needs_action":true,"summary":"一到兩句說明發生什麼事與影響","root_cause":"最可能的根本原因","confidence":"高|中|低","solution":[{"step":"要做什麼","command":"kubectl ..."}],"verify":"確認已修復的指令","evidence":["最關鍵的證據，最多 4 項"],"related":["受同一根本原因影響的對象，格式 namespace/name，包含根因所在的對象"]}
 
 VictoriaLogs 查詢語法（LogsQL）：
 - 欄位：_msg（內容）、level、kubernetes.pod_namespace、kubernetes.pod_name、kubernetes.container_name
@@ -67,7 +75,27 @@ TOOLS = [
 ]
 
 
+def tools():
+    """告警沒有標示叢集時，讓 LLM 自己指定要查哪個叢集。"""
+    if cluster.current() != "":
+        return TOOLS
+    out = copy.deepcopy(TOOLS)
+    for t in out:
+        t["function"]["parameters"]["properties"]["cluster"] = {"type": "string", "description": "要查詢的叢集名稱"}
+    return out
+
+
 def run_tool(name, a):
+    target = a.pop("cluster", None)
+    if cluster.current() == "" and target:
+        if target not in cluster.known():
+            raise clients.QueryError("沒有這個叢集: " + str(target))
+        with cluster.use(target):
+            return _run_tool(name, a)
+    return _run_tool(name, a)
+
+
+def _run_tool(name, a):
     if name == "query_metrics":
         return fmt_metrics(clients.query_metrics(a["query"]), 40)
     if name == "query_logs":
@@ -106,7 +134,7 @@ def _chat(messages, tool_choice, deadline, effort=None):
     """連線錯誤或逾時就重試一次，總時間不超過 deadline。"""
     for attempt in range(2):
         try:
-            return clients.chat(messages, TOOLS, tool_choice,
+            return clients.chat(messages, tools(), tool_choice,
                                 max(5, min(deadline - time.monotonic(), settings.LLM_TIMEOUT)), effort)
         except clients.QueryError as e:
             if effort and "HTTP 400" in str(e):   # 模型不支援這個參數
@@ -147,6 +175,7 @@ def analyze(task, sections, knowledge=""):
             if not (msg.get("content") or "").strip():   # 推理太久用完輸出額度，降低推理強度再試
                 log.warning("LLM 回覆空白 finish_reason=%s，降低推理強度重試", msg.get("finish_reason"))
                 effort = "low"
+                messages.append({"role": "user", "content": "剛才沒有收到任何輸出。不用再推敲細節，根據現有資料直接輸出 JSON 結論。"})
                 continue
             log.warning("LLM 回覆格式不正確 長度=%d 開頭=%r", len(msg.get("content") or ""), mask((msg.get("content") or "")[:200]))
             messages.append({"role": "assistant", "content": msg["content"]})

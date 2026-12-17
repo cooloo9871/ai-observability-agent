@@ -107,13 +107,15 @@ def firing():
 EVAL = '''
 import sys,json,time
 sys.path.insert(0,"/app")
-import main,analyze
+import main,analyze,cluster
 from concurrent.futures import ThreadPoolExecutor
 def one(item):
     name,alerts=item; t=time.time()
     try:
-        _,task,sections=main.prepare(alerts)
-        result,steps=analyze.analyze(task,sections,main.knowledge()); out={"result":result,"steps":steps}
+        with cluster.use(cluster.of(alerts[0]["labels"])):
+            _,task,sections=main.prepare(alerts)
+            result,steps=analyze.analyze(task,sections,main.knowledge())
+        out={"result":result,"steps":steps}
     except Exception as e: out={"error":str(e)}
     print("RESULT "+json.dumps({"name":name,"sec":round(time.time()-t,1),**out},ensure_ascii=False),flush=True)
 with ThreadPoolExecutor(3) as p: list(p.map(one,json.load(sys.stdin).items()))

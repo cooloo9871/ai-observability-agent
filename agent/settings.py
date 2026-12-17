@@ -18,6 +18,11 @@ VM_URL = os.environ.get("VM_URL", "http://vmsingle-vmsingle.monitoring.svc:8428"
 VMALERT_URL = os.environ.get("VMALERT_URL", "http://vmalert-vmalert.monitoring.svc:8080").rstrip("/")
 VL_URL = os.environ.get("VL_URL", "http://vlsingle-vlsingle.monitoring.svc:9428").rstrip("/")
 
+CLUSTER_NAME = os.environ.get("CLUSTER_NAME", "").strip()       # 這個 Pod 所在的叢集；沒有 cluster 標籤的資料都算它的
+KUBECTL_CONTEXT = os.environ.get("KUBECTL_CONTEXT", "").lower() == "true"   # 信件中的 kubectl 加上 --context <叢集名稱>
+COLLECT_INTERVAL = _int("COLLECT_INTERVAL", 60)
+K8S_STATE_PROJECT = os.environ.get("K8S_STATE_PROJECT", "1")     # K8s 狀態存在 VictoriaLogs 的獨立 tenant，不會混進一般 log
+
 LLM_URL = os.environ.get("LLM_URL", "").rstrip("/")
 LLM_MODEL = os.environ.get("LLM_MODEL", "")
 LLM_API_KEY = _file(os.environ.get("LLM_API_KEY_FILE", "/secrets/llm/api-key"))

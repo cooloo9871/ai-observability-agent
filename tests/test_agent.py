@@ -1,21 +1,60 @@
+import contextlib
 import json
 import os
+import re
 import sys
+import time
 import unittest
 from unittest import mock
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, os.path.join(ROOT, "agent"))
+os.environ["CLUSTER_NAME"] = "lab"
 os.environ["QUERIES_FILE"] = os.path.join(ROOT, "config", "queries.toml")
 
 import analyze  # noqa: E402
 import check  # noqa: E402
 import clients  # noqa: E402
+import cluster  # noqa: E402
 import collect  # noqa: E402
+import collector  # noqa: E402
 import k8s  # noqa: E402
 import main  # noqa: E402
 import notify  # noqa: E402
 from mask import mask  # noqa: E402
+
+
+@contextlib.contextmanager
+def k8s_api(get):
+    """get(path, params) 模擬 K8s API；agent 讀到的狀態與 OpenAPI 都由它提供。"""
+    def call(path, params=None):
+        if isinstance(get, Exception):
+            raise get
+        return get(path, params)
+
+    def state(kind, ns=None, name=None):
+        base, plural = k8s.KINDS[kind]
+        path = base + (f"/namespaces/{ns}" if ns else "") + "/" + plural + (f"/{name}" if name else "")
+        try:
+            d = call(path)
+        except clients.QueryError as e:
+            if name and "HTTP 404" in str(e):
+                return []
+            raise
+        return [d] if name else d.get("items", [])
+    with mock.patch.object(clients, "k8s_get", side_effect=call), mock.patch.object(clients, "k8s_state", side_effect=state):
+        yield
+
+
+def clusters(*names):
+    """假裝目前有這些叢集。"""
+    return mock.patch.dict(cluster._cache, {"at": float("inf"), "names": set(names)})
+
+
+def setUpModule():
+    p = clusters("lab")
+    p.start()
+    unittest.addModuleCleanup(p.stop)
 
 
 def alert(**labels):
@@ -50,13 +89,44 @@ class CollectTest(unittest.TestCase):
         ]:
             self.assertEqual(collect.target_of(labels)[0], kind, labels)
 
+    def test_locate_names_every_object_type(self):
+        def pod(name, rs):
+            return {"metadata": {"name": name, "namespace": "shop", "ownerReferences": [{"kind": "ReplicaSet", "name": rs}]},
+                    "spec": {"containers": [{"name": "app"}]}}
+
+        def get(path, params=None):
+            if path.endswith("/pods"):
+                return {"items": [pod("web-1-a", "web-1"), pod("web-1-b", "web-1")]}
+            if "/replicasets/" in path:
+                return {"metadata": {"ownerReferences": [{"kind": "Deployment", "name": "web"}]}}
+            if path.endswith("/pods/web-1-a"):
+                return pod("web-1-a", "web-1")
+            raise clients.QueryError("HTTP 404: x")
+        with k8s_api(get):
+            self.assertEqual(collect.locate({"namespace": "shop", "container": "app"}), "namespace shop / Deployment web / container app")
+            self.assertEqual(collect.locate({"namespace": "shop", "pod": "web-1-a", "container": "app"}),
+                             "namespace shop / Deployment web / Pod web-1-a / container app")
+            self.assertEqual(collect.locate({"namespace": "shop", "pod": "gone"}), "namespace shop / Pod gone")
+            self.assertEqual(collect.locate({"namespace": "shop", "persistentvolumeclaim": "data"}), "namespace shop / PVC data")
+            self.assertEqual(collect.locate({"node": "w1"}), "Node w1")
+            self.assertEqual(collect.locate({"alertname": "X"}), "")
+            self.assertEqual(main.locations([{"node": "w1"}, {"node": "w1"}]), "未標示叢集 / Node w1")
+
+    def test_title_names_get_their_type(self):
+        s = [("對象", "namespace shop / Deployment web、api / Pod web-1-a / container app\nnamespace shop / Deployment same / container same")]
+        for raw, want in [("app 連不到主機名稱 foo", "container app 連不到主機名稱 foo"), ("shop 的 web 拉不到 image", "namespace shop 的 Deployment web 拉不到 image"),
+                          ("Deployment web 壞了", "Deployment web 壞了"), ("web-1-a 重啟", "Pod web-1-a 重啟"), ("my-app 與 shop/app:v1 無關", "my-app 與 shop/app:v1 無關"),
+                          ("修好same", "修好 Deployment same"), ("image 打錯", "image 打錯")]:
+            self.assertEqual(notify.label_names(raw, s), want)
+        self.assertEqual(notify.label_names("app 壞了", []), "app 壞了")
+
     def test_unsafe_label_is_dropped(self):
         kind, v = collect.target_of({"namespace": 'a"} or up{x="', "pod": "p"})
         self.assertNotIn("namespace", v)
         self.assertIsNone(collect.render('up{namespace="$namespace"}', v))
 
     def test_one_failed_query_does_not_stop_collection(self):
-        with mock.patch.object(clients, "k8s_get", side_effect=clients.QueryError("down")), \
+        with k8s_api(clients.QueryError("down")), \
              mock.patch.object(clients, "query_metrics", return_value=[({"container": "c"}, 1.0)]), \
              mock.patch.object(clients, "query_logs", side_effect=clients.QueryError("down")):
             kind, sections = collect.collect(alert(namespace="a", pod="p"), collect.load_queries())
@@ -76,7 +146,7 @@ class K8sTest(unittest.TestCase):
                "spec": {"volumes": [{"persistentVolumeClaim": {"claimName": "data"}}, {"emptyDir": {}}]}}
         pvc = {"spec": {"storageClassName": "fast"}, "status": {"phase": "Pending"}}
         ev = {"items": [{"metadata": {}, "involvedObject": {"kind": "PersistentVolumeClaim", "name": "data"}, "message": "fast not found"}]}
-        with mock.patch.object(clients, "k8s_get", side_effect=lambda p, q=None: ev if p.endswith("events") else pvc):
+        with k8s_api(lambda p, q=None: ev if p.endswith("events") else pvc):
             text = k8s.pending_volumes([pod])
         self.assertIn("storageClassName=fast", text)
         self.assertIn("fast not found", text)
@@ -118,6 +188,7 @@ class AnalyzeTest(unittest.TestCase):
         with mock.patch.object(clients, "chat", side_effect=[reply(""), reply(GOOD)]) as chat:
             self.assertEqual(analyze.analyze("t", [])[0]["summary"], "壞了")
         self.assertEqual([c.args[-1] for c in chat.call_args_list], [None, "low"])
+        self.assertIn("沒有收到任何輸出", chat.call_args_list[1].args[0][-1]["content"])
 
     def test_unsupported_effort_is_dropped(self):
         with mock.patch.object(clients, "chat", side_effect=[reply(""), clients.QueryError("HTTP 400: reasoning_effort"), reply(GOOD)]) as chat, \
@@ -128,7 +199,7 @@ class AnalyzeTest(unittest.TestCase):
     def test_rounds_are_limited(self):
         loop = reply(calls=[("get_events", '{"namespace":"a","name":"b"}')])
         with mock.patch.object(clients, "chat", return_value=loop) as chat, \
-             mock.patch.object(clients, "k8s_get", return_value={"items": []}):
+             k8s_api(lambda p, q=None: {"items": []}):
             with self.assertRaises(clients.QueryError):
                 analyze.analyze("t", [])
         self.assertEqual(chat.call_count, analyze.settings.MAX_TOOL_ROUNDS + 3)
@@ -151,7 +222,7 @@ class CheckTest(unittest.TestCase):
                 raise clients.QueryError("HTTP 404: not found")
             return self.OBJ
         check._schemas.clear()
-        with mock.patch.object(clients, "k8s_get", side_effect=get):
+        with k8s_api(get):
             return check.check(cmd)
 
     def test_patch(self):
@@ -194,7 +265,7 @@ class CheckTest(unittest.TestCase):
     def test_bad_command_is_returned_to_model_once(self):
         bad = json.dumps({"summary": "s", "solution": [{"step": "a", "command": "kubectl -n a delete pod gone"}]})
         with mock.patch.object(clients, "chat", side_effect=[reply(bad), reply(bad)]) as chat, \
-             mock.patch.object(clients, "k8s_get", side_effect=clients.QueryError("HTTP 404: x")):
+             k8s_api(clients.QueryError("HTTP 404: x")):
             result, steps = analyze.analyze("t", [])
         self.assertEqual(chat.call_count, 2)
         self.assertIn("不存在", result["solution"][0]["check"])
@@ -208,7 +279,7 @@ class GoneTest(unittest.TestCase):
                 if path.endswith(suffix):
                     return {"metadata": {"deletionTimestamp": "x"} if deleting else {}}
             raise clients.QueryError("HTTP 404: not found")
-        with mock.patch.object(clients, "k8s_get", side_effect=get), \
+        with k8s_api(get), \
              mock.patch.object(clients, "query_metrics", return_value=[({}, 1.0)] if firing else []):
             return collect.gone(labels)
 
@@ -228,7 +299,7 @@ class GoneTest(unittest.TestCase):
         self.assertTrue(self.gone(deploy, {"/namespaces/a": False}))
 
     def test_api_error_never_drops_an_alert(self):
-        with mock.patch.object(clients, "k8s_get", side_effect=clients.QueryError("HTTP 500: x")):
+        with k8s_api(clients.QueryError("HTTP 500: x")):
             self.assertFalse(collect.gone({"alertname": "X", "namespace": "a", "pod": "p"}))
 
 
@@ -253,7 +324,7 @@ class MainTest(unittest.TestCase):
         main.accept({"alerts": [crash]})
         self.assertIsNone(main.batches.due())
         sent = self.run_batches({"title": "order-api 連不到 mysql", "summary": "s", "related": ["shop/mysql-0", "shop/mysql-data"]})
-        self.assertEqual(sent, ["[嚴重] order-api 連不到 mysql"])
+        self.assertEqual(sent, ["[嚴重][lab] container order-api 連不到 mysql"])
         later = [crash, alert(alertname="DeploymentReplicasUnavailable", severity="warning", namespace="shop", deployment="order-api"),
                  alert(alertname="StatefulSetReplicasNotReady", severity="warning", namespace="shop", statefulset="mysql"),
                  alert(alertname="LogErrorSpike", severity="warning", namespace="shop", container="order-api")]
@@ -348,11 +419,164 @@ class NotifyTest(unittest.TestCase):
         text, page = notify.render("t", "ALERT-CONTEXT", {"summary": "s", "evidence": ["EVIDENCE"]}, [])
         for x in ("ALERT-CONTEXT", "EVIDENCE"):
             self.assertNotIn(x, text + page)
+        self.assertIn("【對象】\nnamespace a", notify.render("t", "c", {"summary": "s"}, [("對象", "namespace a"), ("其他", "RAW")])[0])
         self.assertIn("ALERT-CONTEXT", notify.render("t", "ALERT-CONTEXT", None, [])[0])
 
     def test_html_escaped(self):
         _, page = notify.render("t", "<script>", {"summary": "<b>", "solution": [{"step": "s", "command": "kubectl delete pod x"}, "x"]}, [])
         self.assertNotIn("<script>", page)
+
+
+class FakeLogs:
+    """只實作用得到的 VictoriaLogs 行為：存紀錄、取每個物件最新一筆。"""
+    def __init__(self):
+        self.rows = []
+
+    def push(self, rows):
+        self.rows += [dict(r) for r in rows]
+
+    def query(self, logsql, start):
+        want = dict(re.findall(r'(\w+):="([^"]*)"', logsql))
+        since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(start))
+        latest = {}
+        for r in self.rows:
+            if r["_time"] >= since and all(r.get(k) == v for k, v in want.items()):
+                key = (r["cluster"],) if want.get("kind") == "sync" else (r["namespace"], r["name"])
+                if key not in latest or r["_time"] >= latest[key]["_time"]:
+                    latest[key] = r
+        return list(latest.values())
+
+
+class MultiClusterTest(unittest.TestCase):
+    def setUp(self):
+        self.logs, self.api = FakeLogs(), {}
+        for p in (mock.patch.object(clients, "push_state", side_effect=self.logs.push),
+                  mock.patch.object(clients, "_state_query", side_effect=self.logs.query),
+                  mock.patch.object(clients, "k8s_get", side_effect=self.get), clusters("a", "b")):
+            p.start()
+            self.addCleanup(p.stop)
+        clients._sync_cache["at"] = None
+
+    def get(self, path, params=None):
+        kind = path.rsplit("/", 1)[1]
+        if isinstance(self.api.get(kind), Exception):
+            raise self.api[kind]
+        return {"items": self.api.get(kind, []), "metadata": {}}
+
+    @staticmethod
+    def pod(name, image="x", **spec):
+        return {"metadata": {"namespace": "shop", "name": name, "labels": {"app": name}}, "spec": {"containers": [{"name": "c", "image": image, **spec}]}}
+
+    def read(self, name, kind="pod", ns="shop"):
+        clients._sync_cache["at"] = None
+        with cluster.use(name):
+            return k8s.fetch(kind, ns)
+
+    def test_same_name_in_two_clusters_stays_separate(self):
+        now = time.time()
+        for name, image in (("a", "good"), ("b", "broken")):
+            self.api["pods"] = [self.pod("api", image)]
+            collector.Collector(name).cycle(now)
+        self.assertEqual([p["spec"]["containers"][0]["image"] for p in self.read("a") + self.read("b")], ["good", "broken"])
+        with cluster.use("c"), self.assertRaisesRegex(clients.QueryError, "沒有最新的 K8s 狀態"):
+            k8s.fetch("pod", "shop")
+
+    def test_collector_sends_changes_and_deletions_only(self):
+        c, now = collector.Collector("a"), time.time() - 120
+        self.api["pods"] = [self.pod("x"), self.pod("y")]
+        self.assertEqual(c.cycle(now)[0], 2)
+        self.assertEqual(c.cycle(now + 60)[0], 0)
+        self.api["pods"] = [self.pod("x", "new")]
+        self.assertEqual(c.cycle(now + 120)[0], 2)
+        self.assertEqual([p["spec"]["containers"][0]["image"] for p in self.read("a")], ["new"])
+        with cluster.use("a"):
+            self.assertTrue(collect.gone({"cluster": "a", "namespace": "shop", "pod": "y"}))
+
+    def test_failed_collection_is_not_treated_as_deleted(self):
+        c, now = collector.Collector("a"), time.time() - 60
+        self.api["namespaces"] = [{"metadata": {"name": "shop"}}]
+        self.api["pods"] = [self.pod("x")]
+        c.cycle(now)
+        self.api["pods"] = clients.QueryError("HTTP 500: x")
+        self.assertEqual(c.cycle(now + 60)[1], ["pod"])
+        clients._sync_cache["at"] = None
+        with cluster.use("a"):
+            self.assertFalse(collect.gone({"cluster": "a", "namespace": "shop", "pod": "x"}))
+
+    def test_stale_state_never_drops_an_alert(self):
+        collector.Collector("a").cycle(time.time() - 3600)
+        clients._sync_cache["at"] = None
+        with cluster.use("a"):
+            self.assertFalse(collect.gone({"cluster": "a", "namespace": "shop", "pod": "x"}))
+
+    def test_restarted_collector_forgets_deleted_objects(self):
+        now = time.time()
+        self.api["pods"] = [self.pod("old")]
+        collector.Collector("a").cycle(now - 60)
+        self.api["pods"] = [self.pod("new")]
+        collector.Collector("a").cycle(now)
+        self.assertEqual([p["metadata"]["name"] for p in self.read("a")], ["new"])
+
+    def test_secrets_never_leave_the_cluster(self):
+        p = self.pod("x", env=[{"name": "DB_PASS", "value": "hunter2"}, {"name": "K", "valueFrom": {"secretKeyRef": {"name": "s", "key": "k"}}}],
+                     args=["--password=hunter2"])
+        p["metadata"]["annotations"] = {collector.LAST_APPLIED: "hunter2", "note": "token=hunter2"}
+        self.api["pods"] = [p]
+        collector.Collector("a").cycle()
+        sent = json.dumps(self.logs.rows)
+        self.assertNotIn("hunter2", sent)
+        self.assertIn("secretKeyRef", sent)
+        self.assertEqual([k for k in k8s.KINDS if k in ("secret", "configmap")], [])
+
+    def test_queries_are_limited_to_the_cluster(self):
+        sent = []
+
+        def get(url, params, timeout=30, headers=None):
+            sent.append(params)
+            return '{"data":{"resultType":"vector","result":[]}}' if "/api/v1/query" in url else ""
+        with mock.patch.object(clients, "_get", side_effect=get):
+            for name in ("b", "lab", None):
+                with cluster.use(name):
+                    clients.query_metrics("up")
+                    clients.query_logs("*")
+        self.assertEqual([p.get("extra_filters[]") or p.get("extra_filters") for p in sent],
+                         ['{cluster="b"}', 'cluster:="b"', '{cluster=~"lab|"}', 'cluster:="lab" or cluster:=""', None, None])
+
+    def test_alerts_of_two_clusters_are_two_incidents(self):
+        lb = {"alertname": "PodCrashLooping", "namespace": "shop", "pod": "api-0", "severity": "critical"}
+        i = main.Incidents(3600)
+        i.record([{**lb, "cluster": "a"}])
+        self.assertTrue(i.known({**lb, "cluster": "a"}))
+        self.assertFalse(i.known({**lb, "cluster": "b"}))
+        b = main.Batcher(0)
+        b.add(alert(**lb, cluster="a"))
+        b.add(alert(**lb, cluster="b"))
+        self.assertEqual([len(b.due()), len(b.due()), b.due()], [1, 1, None])
+
+    def test_alert_without_cluster_label(self):
+        self.assertEqual(cluster.of({"alertname": "X"}), "")
+        with clusters("lab"):
+            self.assertEqual(cluster.of({"alertname": "X"}), "lab")
+        with cluster.use(""):
+            self.assertIn("cluster", analyze.tools()[0]["function"]["parameters"]["properties"])
+            self.assertIn("a、b", main.cluster_hint())
+            with self.assertRaisesRegex(clients.QueryError, "沒有這個叢集"):
+                analyze.run_tool("query_metrics", {"query": "up", "cluster": "nope"})
+        self.assertNotIn("cluster", analyze.TOOLS[0]["function"]["parameters"]["properties"])
+
+    def test_mail_shows_the_cluster(self):
+        r = {"summary": "s", "solution": [{"step": "a", "command": "kubectl -n x delete pod y && kubectl -n x get pod"}]}
+        self.assertIn("請在叢集 a 執行", notify.render("t", "c", r, [], "a")[0])
+        with mock.patch.object(notify.settings, "KUBECTL_CONTEXT", True):
+            text = notify.render("t", "c", r, [], "a")[0]
+        self.assertIn("kubectl --context a -n x delete pod y && kubectl --context a -n x get pod", text)
+        with cluster.use("a"), mock.patch.object(collect, "locate", return_value="namespace shop / Pod x"):
+            self.assertEqual(main.locations([{}]), "叢集 a / namespace shop / Pod x")
+
+    def test_every_rule_keeps_the_cluster(self):
+        with open(os.path.join(ROOT, "alerting", "vmrule-generic.yaml")) as f:
+            lines = f.read().splitlines()
+        self.assertEqual([x for x in lines if re.search(r"\b(by|on) ?\((?!cluster)", x)], [])
 
 
 if __name__ == "__main__":

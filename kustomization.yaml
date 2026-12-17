@@ -4,6 +4,7 @@ namespace: monitoring
 resources:
   - deploy/rbac.yaml
   - deploy/deployment.yaml
+  - collector
 configMapGenerator:
   - name: ai-agent-config
     files:
@@ -11,5 +12,8 @@ configMapGenerator:
       - config/knowledge.md
       - config/runbook.md
   - name: ai-agent-settings
+    envs:
+      - config/settings.env
+  - name: k8s-state-collector-settings
     envs:
       - config/settings.env

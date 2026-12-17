@@ -1,0 +1,92 @@
+# K8s 狀態收集器：每個叢集安裝一個，把 K8s 物件與 Events 送進中央的 VictoriaLogs
+# 唯讀權限：沒有任何寫入動作，也不包含 Secret 與 ConfigMap；環境變數的值在送出前就會遮罩
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: k8s-state-collector
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: k8s-state-collector-readonly
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "nodes", "events", "services", "namespaces", "persistentvolumeclaims", "persistentvolumes"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+    verbs: ["get", "list"]
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["get", "list"]
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["get", "list"]
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["get", "list"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies", "ingresses"]
+    verbs: ["get", "list"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: k8s-state-collector-readonly
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: k8s-state-collector-readonly
+subjects:
+  - kind: ServiceAccount
+    name: k8s-state-collector
+    namespace: monitoring
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: k8s-state-collector
+  labels:
+    app.kubernetes.io/name: k8s-state-collector
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: k8s-state-collector
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: k8s-state-collector
+    spec:
+      serviceAccountName: k8s-state-collector
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: collector
+          image: ghcr.io/cooloo9871/ai-observability-agent:0.1.7
+          command: ["python", "/app/collector.py"]
+          env:
+            - name: CLUSTER_NAME
+              valueFrom:
+                configMapKeyRef: { name: k8s-state-collector-settings, key: CLUSTER_NAME }
+            - name: VL_URL
+              valueFrom:
+                configMapKeyRef: { name: k8s-state-collector-settings, key: VL_URL, optional: true }   # 沒設定就用同叢集的 vlsingle
+          resources:
+            requests: { cpu: 20m, memory: 64Mi }
+            limits: { memory: 512Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

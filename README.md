@@ -1,6 +1,6 @@
 # AI Observability Agent
 
-An AI on-call engineer for Kubernetes, running on top of VictoriaMetrics and VictoriaLogs. When an alert fires, it looks up the related metrics, logs and Kubernetes state, asks an LLM for the root cause, and sends you one email with the problem, the cause and the fix. It also patrols the cluster every hour.
+An AI on-call engineer for Kubernetes, running on top of VictoriaMetrics and VictoriaLogs. When an alert fires, it looks up the related metrics, logs and Kubernetes state, asks an LLM for the root cause, and sends you one email with the problem, the cause and the fix. It also patrols every cluster once an hour. One installation can watch several clusters, and every email names the cluster it is about.
 
 ```
 VMAlert ─▶ Alertmanager ─▶ ai-agent ◀── hourly patrol
@@ -11,10 +11,11 @@ VMAlert ─▶ Alertmanager ─▶ ai-agent ◀── hourly patrol
 ```
 
 - **Generic**: no service names are hard-coded. New workloads are covered as soon as they are deployed.
-- **Read-only**: RBAC grants only `get` and `list`, without access to Secrets or ConfigMaps. The agent never changes the cluster.
+- **Multi-cluster**: the agent reads everything from VictoriaMetrics and VictoriaLogs. A small collector in each cluster sends Kubernetes objects and Events there, so the agent needs no credentials for other clusters.
+- **Read-only**: the collector's RBAC grants only `get` and `list`, without access to Secrets or ConfigMaps. Nothing ever changes the cluster.
 - **One email per problem**: alerts with the same root cause are merged. Non-critical alerts that need no action, and alerts for Pods that have already been deleted, are only logged.
 - **Checked commands**: suggested `kubectl patch` commands are validated against the cluster's OpenAPI schema before the email is sent.
-- **Masked data**: passwords, tokens, private keys and email addresses are masked before anything is sent to the LLM or by email. Masking is pattern-based and cannot catch every format.
+- **Masked data**: the collector removes the values of environment variables before they leave the cluster. Passwords, tokens, private keys and email addresses are masked before anything is sent to the LLM or by email. Masking is pattern-based and cannot catch every format.
 - **Fails safely**: if the LLM is down, alert emails contain the collected data instead. If the agent itself is down, Alertmanager emails you directly.
 
 > **Language:** the emails are written in Traditional Chinese, with Kubernetes terms in English. To change this, edit `SYSTEM` in `agent/analyze.py` and the headings in `agent/notify.py`, then build your own image.
@@ -107,6 +108,7 @@ vi config/settings.env
 
 | Setting | Value |
 |---|---|
+| `CLUSTER_NAME` | Name of this cluster. Must equal `externalLabels.cluster` of its `VMAgent` |
 | `LLM_URL` | Base URL of the API. The agent appends `/chat/completions`. |
 | `LLM_MODEL` | Model name, exactly as the API lists it |
 | `SMTP_HOST`, `SMTP_PORT` | SMTP server (STARTTLS). Keep the defaults for Gmail |
@@ -121,16 +123,27 @@ Typical `LLM_URL` values:
 | vLLM | `http://your-vllm.example.com:8000/v1` |
 | Ollama | `http://your-ollama.example.com:11434/v1` |
 
-The URL must be reachable from inside the cluster, so `localhost` will not work. `config/settings.env` is ignored by Git.
+To see the current cluster name:
+
+```bash
+kubectl -n monitoring get vmagent -o jsonpath='{.items[*].spec.externalLabels.cluster}{"\n"}'
+```
+
+If it is empty, add `externalLabels: { cluster: my-cluster }` to the `spec` of your `VMAgent`.
+
+The LLM URL must be reachable from inside the cluster, so `localhost` will not work. `config/settings.env` is ignored by Git.
 
 ### Step 6. Deploy the agent
 
 ```bash
 kubectl apply -k .
 kubectl -n monitoring rollout status deploy/ai-agent
+kubectl -n monitoring rollout status deploy/k8s-state-collector
 ```
 
 ### Step 7. Check every connection
+
+Wait one minute for the first Kubernetes state to arrive, then run:
 
 ```bash
 kubectl -n monitoring exec -i deploy/ai-agent -- python - < scripts/check_connections.py
@@ -141,7 +154,7 @@ Continue only when all five lines say `OK`:
 ```
 OK    VictoriaMetrics: 130 pods
 OK    VictoriaLogs: receiving Kubernetes logs
-OK    Kubernetes API: 6 nodes
+OK    Kubernetes state: receiving state from my-cluster
 OK    LLM: your-model supports tool calling
 OK    SMTP: login succeeded
 ```
@@ -191,6 +204,54 @@ kubectl delete -f tests/faulty-apps.yaml
 
 The installation is complete.
 
+## Add another cluster
+
+Only the collectors run in the other cluster. The agent, the LLM and the mail settings stay in the central one.
+
+```
+cluster-b                                  central cluster
+  VMAgent ─────────── metrics ───────────▶ VictoriaMetrics ─┐
+  VLAgent ─────────── logs ──────────────▶ VictoriaLogs ────┼─▶ ai-agent ─▶ email
+  k8s-state-collector ─ objects, Events ─▶ VictoriaLogs ────┘
+```
+
+**1. Give every cluster a unique name**, and use the same name in all three places. Do this in the central cluster too.
+
+| Data | Setting |
+|---|---|
+| Metrics | `VMAgent`: `spec.externalLabels.cluster: cluster-b` |
+| Logs | `VLAgent`: `spec.extraArgs`, see below |
+| Kubernetes state | `CLUSTER_NAME` in `remote-cluster/kustomization.yaml` |
+
+```yaml
+# VLAgent
+spec:
+  extraArgs:
+    kubernetesCollector.extraFields: '{"cluster":"cluster-b"}'
+```
+
+Check that the argument reached the Pods. This must print the cluster name:
+
+```bash
+kubectl -n monitoring get pod -l app.kubernetes.io/name=vlagent -o yaml | grep extraFields
+```
+
+**2. Point `VMAgent` and `VLAgent` at the central VictoriaMetrics and VictoriaLogs.** These endpoints have no authentication by default, so expose them only on a private network or behind a proxy such as `vmauth`.
+
+**3. Install the collector.** Set both values in `remote-cluster/kustomization.yaml`, switch `kubectl` to the other cluster, then run:
+
+```bash
+kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
+kubectl apply -k remote-cluster/
+kubectl -n monitoring logs deploy/k8s-state-collector
+```
+
+**4. Check from the central cluster.** Repeat step 7 of the installation. `Kubernetes state` must list every cluster.
+
+The alert rules run only in the central cluster. Your own rules must keep the label, for example `sum by (cluster, namespace)`. Otherwise the email says the cluster is unknown.
+
+Set `KUBECTL_CONTEXT=true` in `config/settings.env` to add `--context <cluster>` to every command in the emails. Your kubeconfig contexts must have the same names as the clusters.
+
 ## Troubleshooting
 
 | Symptom | What to check |
@@ -199,6 +260,7 @@ The installation is complete.
 | Pod restarts and logs `缺少設定` ("missing settings") | The listed values are empty in `config/settings.env` or in a Secret |
 | `FAIL LLM` with HTTP 401 | The API key is wrong. Update the Secret, then run `kubectl -n monitoring rollout restart deploy/ai-agent` |
 | `FAIL LLM` with HTTP 404 | `LLM_URL` is wrong. Do not include `/chat/completions` |
+| `FAIL Kubernetes state` | The collector is not running in that cluster, cannot reach VictoriaLogs, or its `CLUSTER_NAME` differs from the metrics label |
 | `FAIL SMTP` | Use an app password, not the Gmail login password |
 | Alerts fire but no email arrives | Check the settings in step 2, then the agent log. `不需處理，不寄信` means the AI decided no action was needed |
 | `AIAgentDown` email although the agent is running | VMAgent is not scraping the agent. See step 2 |
@@ -227,6 +289,12 @@ kubectl apply -k .
 kubectl apply -f alerting/
 ```
 
+From v0.1.6 or older: add `CLUSTER_NAME=<name>` to `config/settings.env` before applying, and remove the permissions the agent no longer needs:
+
+```bash
+kubectl delete clusterrolebinding,clusterrole ai-agent-readonly
+```
+
 ## Uninstall
 
 ```bash
@@ -244,6 +312,8 @@ Then restore your previous alerting from the backup made in step 8, if you had a
 - Deduplication is kept in memory, so run only one replica. A restart clears it.
 - A problem that is not fixed is reported again about once a day.
 - While the agent is down, only the `AIAgentDown` email is sent. Alertmanager resends alerts that are still firing after it recovers.
+- Kubernetes state is up to one minute old. ConfigMap contents are never collected, so the AI can only name the ConfigMap to check.
+- Commands are validated against the API schema of the central cluster, which can differ slightly from another Kubernetes version.
 - `PVCAlmostFull` needs a storage driver that reports volume usage. `local-path` does not.
 
 ## Development
@@ -252,7 +322,9 @@ Then restore your previous alerting from the backup made in step 8, if you had a
 |---|---|
 | `agent/` | The agent, using only the Python standard library |
 | `config/` | Queries, environment notes, repair runbook and settings |
-| `deploy/` | RBAC, Deployment, Service and NetworkPolicy |
+| `deploy/` | Agent Deployment, Service and NetworkPolicy |
+| `collector/` | Kubernetes state collector and its RBAC |
+| `remote-cluster/` | Installs only the collector in another cluster |
 | `alerting/` | Alert rules and routing |
 | `scripts/` | Connection check and query validation |
 | `tests/` | Unit tests, faulty workloads and end-to-end scenarios |
@@ -274,8 +346,8 @@ python3 tests/e2e/run.py down
 Images are published to `ghcr.io/cooloo9871/ai-observability-agent` for amd64 and arm64. Pushing a `v*` tag runs the tests and publishes a new version:
 
 ```bash
-git tag v0.1.7 && git push origin v0.1.7
-# then update the image tag in deploy/deployment.yaml
+git tag v0.1.8 && git push origin v0.1.8
+# then update the image tag in deploy/deployment.yaml and collector/collector.yaml
 ```
 
 ## License

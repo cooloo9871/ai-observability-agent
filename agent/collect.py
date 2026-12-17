@@ -8,6 +8,8 @@ import settings
 
 SAFE = re.compile(r"^[\w.:/-]{1,253}$")
 WORKLOADS = ("deployment", "statefulset", "daemonset")
+KIND_TEXT = {"deployment": "Deployment", "statefulset": "StatefulSet", "daemonset": "DaemonSet", "replicaset": "ReplicaSet", "job": "Job",
+             "pod": "Pod", "service": "Service", "horizontalpodautoscaler": "HPA", "persistentvolumeclaim": "PVC"}
 
 
 def load_queries():
@@ -169,6 +171,56 @@ def owner_of(pod, ns):
     return kind, name
 
 
+def _pods_of_container(ns, container):
+    return [p for p in k8s.fetch("pod", ns) if any(c["name"] == container for c in p["spec"]["containers"] + p["spec"].get("initContainers", []))]
+
+
+def _owners(pods, ns):
+    """這些 Pod 所屬的上層物件（不重複）；同一個上層只查一次。"""
+    out, seen = [], set()
+    for p in pods:
+        key = ((p["metadata"].get("ownerReferences") or [{}])[0]).get("name") or p["metadata"]["name"]
+        if key in seen or len(seen) >= 8:
+            continue
+        seen.add(key)
+        o = owner_of(p, ns) or ("pod", p["metadata"]["name"])
+        if o not in out:
+            out.append(o)
+    return out
+
+
+def locate(labels):
+    """告警對象的完整位置，例如：namespace shop / Deployment api / Pod api-x / container app。直接查 K8s，不靠 LLM。"""
+    kind, v = target_of(labels)
+    if kind == "generic":
+        return ""
+    if kind == "node":
+        v = node_from_instance(v)
+        return f"Node {v.get('node') or v.get('instance', '')}".strip()
+    ns, parts = v.get("namespace"), []
+    if kind == "pod":
+        parts = [("pod", v["pod"])]
+        try:
+            owner = owner_of(k8s.fetch("pod", ns, v["pod"]), ns)
+            parts = [owner] * bool(owner) + parts
+        except Exception:   # 查不到上層時只寫 Pod
+            pass
+    elif kind == "container":
+        try:
+            owners = _owners(_pods_of_container(ns, v["container"]), ns)
+        except Exception:
+            owners = []
+        parts = [(k, "、".join(n for kk, n in owners if kk == k)) for k in dict.fromkeys(k for k, _ in owners)]
+    elif kind == "workload":
+        parts = [(v["workload_kind"], v["workload"])]
+    elif kind in ("hpa", "pvc", "service"):
+        key = {"hpa": "horizontalpodautoscaler", "pvc": "persistentvolumeclaim"}.get(kind, kind)
+        parts = [(key, v[key])]
+    if kind in ("pod", "container") and v.get("container"):
+        parts.append(("container", v["container"]))
+    return " / ".join(f"{KIND_TEXT.get(k, k)} {n}" for k, n in [("namespace", ns)] * bool(ns) + parts)
+
+
 def k8s_sections(kind, v):
     out, ns = [], v.get("namespace")
     if kind == "pod":
@@ -223,11 +275,11 @@ def k8s_sections(kind, v):
         _try(out, "Service 與後端工作負載", service)
     elif kind in ("container", "namespace"):
         def pods():
-            items = k8s.fetch("pod", ns)
-            if kind == "container":
-                items = [p for p in items if any(c["name"] == v["container"] for c in p["spec"]["containers"])]
-            return _pods_text(items)
+            return _pods_text(_pods_of_container(ns, v["container"]) if kind == "container" else k8s.fetch("pod", ns))
         _try(out, "相關 Pod", pods)
+        if kind == "container":   # 帶出 Pod template，才看得到設定來自哪個 ConfigMap
+            _try(out, "所屬工作負載", lambda: "\n".join(
+                _workload_text(k, ns, n) for k, n in _owners(_pods_of_container(ns, v["container"]), ns)[:2] if k in WORKLOADS))
     return out
 
 
