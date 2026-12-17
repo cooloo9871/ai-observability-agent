@@ -50,7 +50,7 @@ minutes = 60
 # ---------- 依 container 彙總的告警（例如 log 錯誤暴增）----------
 [[metrics.container]]
 title = "每 5 分鐘 error 筆數：目前 / 1 天平均"
-query = '''label_set(log_errors:count5m{namespace="$namespace", container="$container"}, "t", "now") or label_set(avg_over_time(log_errors:count5m{namespace="$namespace", container="$container"}[1d]), "t", "avg1d")'''
+query = '''label_set(log_errors:count5m{namespace="$namespace", container="$container"}, "t", "now") or label_set(sum_over_time(log_errors:count5m{namespace="$namespace", container="$container"}[1d]) / on (cluster) group_left() count_over_time((count by (cluster) (log_errors:count5m))[1d:1m]), "t", "avg1d")'''
 [[metrics.container]]
 title = "1 小時內重啟次數"
 query = '''sum by (pod) (increase(kube_pod_container_status_restarts_total{namespace="$namespace", container="$container"}[1h])) > 0'''
@@ -114,4 +114,4 @@ title = "依目前趨勢，3 天內磁碟會滿的節點（預估剩餘 bytes）
 query = '''predict_linear(node_filesystem_avail_bytes{mountpoint="/", fstype!~"tmpfs|overlay"}[12h], 3 * 86400) < 0'''
 [[patrol]]
 title = "error log 明顯高於平常（每 5 分鐘筆數）"
-query = '''log_errors:count5m > 20 and log_errors:count5m > 2 * avg_over_time(log_errors:count5m[1d])'''
+query = '''log_errors:count5m > 20 and log_errors:count5m > 2 * sum_over_time(log_errors:count5m[1d]) / on (cluster) group_left() count_over_time((count by (cluster) (log_errors:count5m))[1d:1m])'''

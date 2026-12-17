@@ -74,7 +74,19 @@ spec:
       containers:
         - { name: web-front, image: "docker.io/library/nginx:1.99-notexist" }
 ---
-# 4. Pod 正常執行，但 error log 暴增
+# 4. Pod 正常執行，但 error log 暴增（程式放在 ConfigMap，agent 不會讀到，情境才接近真實服務）
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: pay-worker, namespace: ai-agent-test }
+data:
+  worker.sh: |
+    i=0
+    while true; do
+      i=$((i+1))
+      echo "{\"level\":\"error\",\"msg\":\"payment gateway timeout after 30s url=https://pay.example.com/v1/charge order=$i\"}"
+      sleep 1
+    done
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata: { name: pay-worker, namespace: ai-agent-test }
@@ -86,4 +98,7 @@ spec:
       containers:
         - name: pay-worker
           image: busybox:1.36
-          command: ["sh", "-c", "i=0; while true; do i=$((i+1)); echo \"{\\\"level\\\":\\\"error\\\",\\\"msg\\\":\\\"payment gateway timeout after 30s url=https://pay.example.com/v1/charge order=$i\\\"}\"; sleep 1; done"]
+          command: ["sh", "/app/worker.sh"]
+          volumeMounts: [{ name: app, mountPath: /app }]
+      volumes:
+        - { name: app, configMap: { name: pay-worker } }

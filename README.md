@@ -346,7 +346,7 @@ python3 tests/e2e/run.py down
 Images are published to `ghcr.io/cooloo9871/ai-observability-agent` for amd64 and arm64. Pushing a `v*` tag runs the tests and publishes a new version:
 
 ```bash
-git tag v0.1.8 && git push origin v0.1.8
+git tag v0.1.9 && git push origin v0.1.9
 # then update the image tag in deploy/deployment.yaml and collector/collector.yaml
 ```
 

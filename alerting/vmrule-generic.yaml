@@ -240,11 +240,13 @@ spec:
       interval: 1m
       rules:
         # 和過去一天的平均比較，固定會出現的錯誤不會一直觸發
+        # 沒有 error 的時間不會有資料，所以用「總和 ÷ 統計執行的分鐘數」算平均；用 avg_over_time 會漏掉一天內第二次暴增
         # 最後一行：統計資料累積滿 30 分鐘後才開始判斷，避免剛啟用時誤報
         - alert: LogErrorSpike
           expr: |
             log_errors:count5m > 30
-            unless log_errors:count5m <= 3 * avg_over_time(log_errors:count5m[1d] offset 10m)
+            unless log_errors:count5m <= 3 * sum_over_time(log_errors:count5m[1d] offset 10m)
+              / on (cluster) group_left() count_over_time((count by (cluster) (log_errors:count5m))[1d:1m] offset 10m)
             and on (cluster) (count by (cluster) (log_errors:count5m offset 30m) > 0)
           for: 2m
           labels: { severity: warning }
