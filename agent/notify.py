@@ -1,5 +1,6 @@
 """組成信件並透過 SMTP 寄出。"""
 import html
+import os
 import re
 import smtplib
 import ssl
@@ -103,6 +104,32 @@ def render(title, context, result, sections, cluster=None):
     return text, page
 
 
+def tls_context():
+    """預設用公開 CA 驗證；Secret 裡有 ca.crt 就一併信任；SMTP_TLS_SKIP_VERIFY=true 則不驗證。"""
+    ctx = ssl.create_default_context()
+    if settings.SMTP_TLS_SKIP_VERIFY:
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    elif os.path.exists(settings.SMTP_CA_FILE):
+        try:
+            ctx.load_verify_locations(cafile=settings.SMTP_CA_FILE)
+        except ssl.SSLError as e:
+            raise ValueError(f"{settings.SMTP_CA_FILE} 不是有效的 PEM 憑證: {e}") from e
+    return ctx
+
+
+def login(timeout=30):
+    """連上 SMTP server、切換到加密連線並登入。"""
+    s = smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=timeout)
+    try:
+        s.starttls(context=tls_context())
+        s.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
+    except Exception:
+        s.close()
+        raise
+    return s
+
+
 def send(subject, text, page):
     m = EmailMessage()
     m["Subject"] = re.sub(r"[\r\n]+", " ", subject)[:200]
@@ -110,7 +137,5 @@ def send(subject, text, page):
     m["To"] = ", ".join(settings.MAIL_TO)
     m.set_content(text)
     m.add_alternative(page, subtype="html")
-    with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=30) as s:
-        s.starttls(context=ssl.create_default_context())
-        s.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
+    with login() as s:
         s.send_message(m)

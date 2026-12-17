@@ -2,14 +2,14 @@
 
 Usage: kubectl -n monitoring exec -i deploy/ai-agent -- python - < scripts/check_connections.py
 """
-import smtplib
-import ssl
+import os
 import sys
 import time
 
 sys.path.insert(0, "/app")
 import clients  # noqa: E402
 import cluster  # noqa: E402
+import notify  # noqa: E402
 import settings as s  # noqa: E402
 
 
@@ -40,10 +40,11 @@ def llm():
 
 
 def smtp():
-    with smtplib.SMTP(s.SMTP_HOST, s.SMTP_PORT, timeout=20) as m:
-        m.starttls(context=ssl.create_default_context())
-        m.login(s.SMTP_USER, s.SMTP_PASSWORD)
-    return "login succeeded"
+    with notify.login(timeout=20):
+        pass
+    if s.SMTP_TLS_SKIP_VERIFY:
+        return "login succeeded (certificate not verified)"
+    return "login succeeded" + (" (using ca.crt)" if os.path.exists(s.SMTP_CA_FILE) else "")
 
 
 failed = False

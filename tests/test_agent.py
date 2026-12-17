@@ -2,7 +2,12 @@ import contextlib
 import json
 import os
 import re
+import socketserver
+import ssl
+import subprocess
 import sys
+import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -577,6 +582,82 @@ class MultiClusterTest(unittest.TestCase):
         with open(os.path.join(ROOT, "alerting", "vmrule-generic.yaml")) as f:
             lines = f.read().splitlines()
         self.assertEqual([x for x in lines if re.search(r"\b(by|on) ?\((?!cluster)", x)], [])
+
+
+class SmtpTls(unittest.TestCase):
+    """用真的 STARTTLS server 測試自簽憑證。"""
+
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.crt, key = os.path.join(tmp.name, "ca.crt"), os.path.join(tmp.name, "key")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=smtp.test",
+                        "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", key, "-out", cls.crt], check=True, capture_output=True)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(cls.crt, key)
+        cls.mails = mails = []
+
+        class Handler(socketserver.BaseRequestHandler):
+            def handle(self):
+                sock = self.request
+                f = sock.makefile("rb")
+                try:
+                    sock.sendall(b"220 test\r\n")
+                    while line := f.readline():
+                        cmd = line.split()[0].upper()
+                        if cmd == b"EHLO":
+                            sock.sendall(b"250-test\r\n250-STARTTLS\r\n250 AUTH PLAIN\r\n")
+                        elif cmd == b"STARTTLS":
+                            sock.sendall(b"220 go\r\n")
+                            sock = tls.wrap_socket(sock, server_side=True)
+                            f = sock.makefile("rb")
+                        elif cmd == b"AUTH":
+                            sock.sendall(b"235 ok\r\n")
+                        elif cmd == b"DATA":
+                            sock.sendall(b"354 go\r\n")
+                            mails.append(b"".join(iter(f.readline, b".\r\n")))
+                            sock.sendall(b"250 ok\r\n")
+                        elif cmd == b"QUIT":
+                            sock.sendall(b"221 bye\r\n")
+                            break
+                        else:
+                            sock.sendall(b"250 ok\r\n")
+                except OSError:
+                    pass    # client 不信任憑證時會直接斷線
+                finally:
+                    f.close()
+                    sock.close()
+
+        server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
+        cls.addClassCleanup(server.server_close)
+        cls.addClassCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        cls.port = server.server_address[1]
+
+    def send(self, host="127.0.0.1", ca="/nonexistent", skip=False):
+        self.mails.clear()
+        with mock.patch.multiple(notify.settings, SMTP_HOST=host, SMTP_PORT=self.port, SMTP_USER="a@example.com", SMTP_PASSWORD="x",
+                                 MAIL_TO=["b@example.com"], SMTP_CA_FILE=ca, SMTP_TLS_SKIP_VERIFY=skip):
+            notify.send("s", "t", "<p>t</p>")
+        return len(self.mails)
+
+    def test_private_certificate_is_rejected_by_default(self):
+        with self.assertRaises(ssl.SSLCertVerificationError):
+            self.send()
+        self.assertEqual(self.mails, [])
+
+    def test_ca_file_is_trusted_but_host_must_match(self):
+        self.assertEqual(self.send(ca=self.crt), 1)
+        with self.assertRaises(ssl.SSLCertVerificationError):
+            self.send(host="localhost", ca=self.crt)
+
+    def test_skip_verify(self):
+        self.assertEqual(self.send(host="localhost", skip=True), 1)
+
+    def test_invalid_ca_file_is_explained(self):
+        with self.assertRaisesRegex(ValueError, "不是有效的 PEM 憑證"):
+            self.send(ca=__file__)
 
 
 if __name__ == "__main__":

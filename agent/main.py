@@ -377,6 +377,8 @@ def main():
         raise SystemExit("缺少設定: " + ", ".join(missing))
     if not cluster.VALID.match(settings.CLUSTER_NAME):
         raise SystemExit("CLUSTER_NAME 格式不正確，只能使用英數字、-、_、.")
+    if settings.SMTP_TLS_SKIP_VERIFY:
+        log.warning("SMTP_TLS_SKIP_VERIFY=true，寄信時不驗證 SMTP server 的憑證")
     collect.load_queries()
     threading.Thread(target=worker, daemon=True).start()
     log.info("AI agent 啟動 cluster=%s model=%s patrol=%ss", settings.CLUSTER_NAME, settings.LLM_MODEL, settings.PATROL_INTERVAL)

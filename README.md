@@ -113,6 +113,7 @@ vi config/settings.env
 | `LLM_MODEL` | Model name, exactly as the API lists it |
 | `SMTP_HOST`, `SMTP_PORT` | SMTP server (STARTTLS). Keep the defaults for Gmail |
 | `SMTP_USER` | Gmail account that owns the app password |
+| `SMTP_TLS_SKIP_VERIFY` | Keep `false`. See [On-premises SMTP server](#on-premises-smtp-server) |
 | `MAIL_TO` | Recipients, separated by commas |
 
 Typical `LLM_URL` values:
@@ -262,6 +263,7 @@ Set `KUBECTL_CONTEXT=true` in `config/settings.env` to add `--context <cluster>`
 | `FAIL LLM` with HTTP 404 | `LLM_URL` is wrong. Do not include `/chat/completions` |
 | `FAIL Kubernetes state` | The collector is not running in that cluster, cannot reach VictoriaLogs, or its `CLUSTER_NAME` differs from the metrics label |
 | `FAIL SMTP` | Use an app password, not the Gmail login password |
+| `FAIL SMTP` with `CERTIFICATE_VERIFY_FAILED` | The server uses a private certificate, or `SMTP_HOST` is not a name in the certificate. See [On-premises SMTP server](#on-premises-smtp-server) |
 | Alerts fire but no email arrives | Check the settings in step 2, then the agent log. `不需處理，不寄信` means the AI decided no action was needed |
 | `AIAgentDown` email although the agent is running | VMAgent is not scraping the agent. See step 2 |
 
@@ -272,12 +274,43 @@ Set `KUBECTL_CONTEXT=true` in `config/settings.env` to add `--context <cluster>`
 | Ignore some namespaces | `EXCLUDE_NAMESPACES` in `config/settings.env`, for example `test-*,dev` |
 | Change or disable the patrol | `PATROL_INTERVAL`, in seconds. `0` disables it |
 | Change how long repeats are suppressed | `DEDUPE_SECONDS`, 4 hours by default |
-| Use another SMTP server | `SMTP_HOST` and `SMTP_PORT` (STARTTLS). Also update `smarthost` in `alerting/vmalertmanagerconfig.yaml` |
+| Use another SMTP server | `SMTP_HOST` and `SMTP_PORT` (STARTTLS). Also update `smarthost` in `alerting/vmalertmanagerconfig.yaml`. For a private certificate, see [On-premises SMTP server](#on-premises-smtp-server) |
 | Tell the AI what is normal in your environment | `config/knowledge.md` |
 | Teach the AI how your team fixes things | `config/runbook.md` |
 | Add metric or log queries | `config/queries.toml` |
 
 Apply changes with `kubectl apply -k .`. The Pod restarts automatically and no new image is needed. Do not put passwords in these files.
+
+## On-premises SMTP server
+
+Mail is sent from two places: the agent, and Alertmanager for `AIAgentDown`. Configure both.
+
+Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER` and `MAIL_TO` in `config/settings.env`, and `smarthost`, `from`, `to` and `auth_username` in `alerting/vmalertmanagerconfig.yaml`. The server must support STARTTLS and login. Implicit TLS (usually port 465) is not supported.
+
+If its certificate is self-signed or issued by a private CA, choose one option.
+
+**Option 1: trust your CA (recommended).** Add the CA certificate, in PEM format, to the existing Secret:
+
+```bash
+kubectl -n monitoring patch secret alertmanager-gmail-auth \
+  -p "{\"data\":{\"ca.crt\":\"$(base64 -w0 ca.crt)\"}}"
+```
+
+The agent uses `ca.crt` automatically. `SMTP_HOST` must be a name or IP address listed in the server certificate. For Alertmanager, uncomment the first `tls_config` in `alerting/vmalertmanagerconfig.yaml`.
+
+**Option 2: skip verification.** Set `SMTP_TLS_SKIP_VERIFY=true` in `config/settings.env`, and uncomment the second `tls_config` in `alerting/vmalertmanagerconfig.yaml`. The connection is still encrypted, but anyone who can intercept it can read the SMTP password. If both options are set, the agent skips verification.
+
+Apply and check:
+
+```bash
+kubectl apply -k .
+kubectl apply -f alerting/vmalertmanagerconfig.yaml
+kubectl -n monitoring rollout restart deploy/ai-agent
+kubectl -n monitoring rollout status deploy/ai-agent
+kubectl -n monitoring exec -i deploy/ai-agent -- python - < scripts/check_connections.py
+```
+
+The last line shows `login succeeded (using ca.crt)` or `login succeeded (certificate not verified)`. This checks the agent only, not Alertmanager.
 
 ## Upgrade
 
@@ -346,7 +379,7 @@ python3 tests/e2e/run.py down
 Images are published to `ghcr.io/cooloo9871/ai-observability-agent` for amd64 and arm64. Pushing a `v*` tag runs the tests and publishes a new version:
 
 ```bash
-git tag v0.1.9 && git push origin v0.1.9
+git tag v0.1.10 && git push origin v0.1.10
 # then update the image tag in deploy/deployment.yaml and collector/collector.yaml
 ```
 

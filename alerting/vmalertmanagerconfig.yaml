@@ -35,6 +35,16 @@ spec:
             name: alertmanager-gmail-auth
             key: password
           require_tls: true
+          # SMTP server 使用自簽或內部 CA 憑證時，二選一取消註解
+          # 1. 用 Secret 裡的 ca.crt 驗證（建議）
+          # tls_config:
+          #   ca:
+          #     secret:
+          #       name: alertmanager-gmail-auth
+          #       key: ca.crt
+          # 2. 不驗證憑證
+          # tls_config:
+          #   insecureSkipVerify: true
           send_resolved: false
           headers:
             Subject: "[嚴重] AI agent 停止運作，告警暫時不會寄出"

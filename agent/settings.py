@@ -35,6 +35,8 @@ SMTP_HOST = os.environ.get("SMTP_HOST", "smtp.gmail.com")
 SMTP_PORT = _int("SMTP_PORT", 587)
 SMTP_USER = os.environ.get("SMTP_USER", "")
 SMTP_PASSWORD = _file(os.environ.get("SMTP_PASSWORD_FILE", "/secrets/smtp/password"))
+SMTP_CA_FILE = os.environ.get("SMTP_CA_FILE", "/secrets/smtp/ca.crt")      # 內部 CA 憑證，檔案存在才會使用
+SMTP_TLS_SKIP_VERIFY = os.environ.get("SMTP_TLS_SKIP_VERIFY", "").strip().lower() == "true"
 MAIL_TO = [x.strip() for x in os.environ.get("MAIL_TO", "").split(",") if x.strip()]
 
 DEDUPE_SECONDS = _int("DEDUPE_SECONDS", 14400)          # 同一事件多久內不重複寄信
