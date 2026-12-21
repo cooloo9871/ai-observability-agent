@@ -24,6 +24,7 @@ import cluster  # noqa: E402
 import collect  # noqa: E402
 import collector  # noqa: E402
 import k8s  # noqa: E402
+import kmsg  # noqa: E402
 import main  # noqa: E402
 import notify  # noqa: E402
 from mask import mask  # noqa: E402
@@ -585,6 +586,20 @@ class MultiClusterTest(unittest.TestCase):
         with open(os.path.join(ROOT, "alerting", "vmrule-generic.yaml")) as f:
             lines = f.read().splitlines()
         self.assertEqual([x for x in lines if re.search(r"\b(by|on) ?\((?!cluster)", x)], [])
+
+
+class KernelLog(unittest.TestCase):
+    def test_kmsg_record(self):
+        level, when, msg = kmsg.parse(b"3,812,5000000,-;EXT4-fs error (device sdb1): bad \\x41 block\n SUBSYSTEM=block\n DEVICE=b8:17\n", 1000)
+        self.assertEqual((level, when, msg), (3, 1005.0, "EXT4-fs error (device sdb1): bad A block"))
+        self.assertEqual(kmsg.line(level, when, msg), "1970-01-01T00:16:45Z kernel err: EXT4-fs error (device sdb1): bad A block")
+        self.assertEqual(kmsg.parse(b"12,1,0,-;user message", 0)[0], 4)      # facility 不影響等級
+        self.assertEqual([kmsg.parse(x, 0) for x in (b"no separator", b"x,1,2;bad number")], [None, None])
+
+    def test_node_queries_read_the_kernel_log(self):
+        q = [x["query"] for x in collect.load_queries()["logs"]["node"]]
+        self.assertTrue(q and all('container_name:="kernel-log"' in x and '"$node"' in x for x in q))
+        self.assertRegex(kmsg.line(4, 0, "x"), q[0].split("~")[1].split('"')[1])
 
 
 class SmtpTls(unittest.TestCase):

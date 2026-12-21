@@ -207,14 +207,15 @@ The installation is complete.
 
 ## Optional: detect Node problems
 
-Kubernetes does not see problems inside the operating system of a Node, such as a kernel error or a file system that became read-only. [Node Problem Detector](https://github.com/kubernetes/node-problem-detector) reads the kernel log of every Node and reports them. It does not conflict with the collector, they work together:
+Kubernetes does not see problems inside the operating system of a Node, such as a kernel error or a file system that became read-only. [Node Problem Detector](https://github.com/kubernetes/node-problem-detector) reads the kernel log of every Node and reports them. It reports only the line that matched, so a second container, `kernel-log`, prints the whole kernel log (`dmesg`). Your log collector stores it like any other container log, and the AI reads the lines around the error instead of asking you to log in to the Node:
 
 ```
 kernel log ─▶ Node Problem Detector ─▶ Node conditions, Events ─▶ k8s-state-collector ─▶ VictoriaLogs ─▶ ai-agent
                                     └▶ metrics ─▶ VMAgent ─▶ VictoriaMetrics ─▶ alerts
+kernel log ─▶ kernel-log container ─▶ stdout ─▶ VLAgent ─▶ VictoriaLogs ─▶ ai-agent
 ```
 
-Install it as a DaemonSet in `monitoring`. The container is privileged, because it reads `/dev/kmsg`, so the namespace must not enforce the `baseline` or `restricted` Pod Security Standard:
+Install it as a DaemonSet in `monitoring`. Both containers are privileged, because they read `/dev/kmsg`, so the namespace must not enforce the `baseline` or `restricted` Pod Security Standard:
 
 ```bash
 kubectl apply -f node-problem-detector/
@@ -234,6 +235,13 @@ A condition such as `ReadonlyFilesystem` stays `True` after the problem is fixed
 
 ```bash
 kubectl -n monitoring delete pod -l app.kubernetes.io/name=node-problem-detector --field-selector spec.nodeName=<node>
+```
+
+To read the kernel log of a Node yourself:
+
+```bash
+kubectl -n monitoring get pod -l app.kubernetes.io/name=node-problem-detector -o wide   # find the Pod on that Node
+kubectl -n monitoring logs <pod> -c kernel-log --tail=50
 ```
 
 To test it, write a fake kernel error on one Node. A `NodeKernelError` email should arrive after about 3 minutes:
@@ -395,6 +403,7 @@ Then restore your previous alerting from the backup made in step 8, if you had a
 - While the agent is down, only the `AIAgentDown` email is sent. Alertmanager resends alerts that are still firing after it recovers.
 - Kubernetes state is up to one minute old. ConfigMap contents are never collected, so the AI can only name the ConfigMap to check.
 - Commands are validated against the API schema of the central cluster, which can differ slightly from another Kubernetes version.
+- The kernel log is collected from the moment `kernel-log` starts, plus the 10 minutes before. Debug messages are skipped. A Node whose kernel logs a lot, for example with firewall logging, adds that volume to VictoriaLogs.
 - `NodeKernelError` ignores `OOMKilling`, because the kernel logs it for every container that exceeds its memory limit. `PodOOMKilled` reports those.
 - `PVCAlmostFull` needs a storage driver that reports volume usage. `local-path` does not.
 
@@ -428,8 +437,8 @@ python3 tests/e2e/run.py down
 Images are published to `ghcr.io/cooloo9871/ai-observability-agent` for amd64 and arm64. Pushing a `v*` tag runs the tests and publishes a new version:
 
 ```bash
-git tag v0.1.12 && git push origin v0.1.12
-# then update the image tag in deploy/deployment.yaml and collector/collector.yaml
+git tag v0.1.13 && git push origin v0.1.13
+# then update the image tag in deploy/deployment.yaml, collector/collector.yaml and node-problem-detector/node-problem-detector.yaml
 ```
 
 ## License

@@ -1,5 +1,6 @@
-# 測試 Node Problem Detector：在 Pod 被排到的那台 Node 寫入一行假的 kernel 錯誤訊息，
-# 約 2 分鐘後會觸發 NodeKernelError。只是一行 log，不影響 Node；測完請刪除這個 Pod。
+# 測試 Node Problem Detector：在 Pod 被排到的那台 Node 寫入一段假的 kernel 錯誤訊息
+#（NFS server 沒回應，接著 NFS 模組出錯），約 2 分鐘後會觸發 NodeKernelError。
+# 只是幾行 log，不影響 Node；測完請刪除這個 Pod。
 apiVersion: v1
 kind: Pod
 metadata:
@@ -13,7 +14,25 @@ spec:
   containers:
     - name: write
       image: docker.io/library/busybox:1.36
-      command: ["sh", "-c", "echo 'BUG: unable to handle kernel NULL pointer dereference at 0000000000000010' > /dev/kmsg && echo written"]
+      command:
+        - sh
+        - -c
+        - |
+          w() { echo "$1" > /dev/kmsg; }
+          w '<4>nfs: server 10.10.5.20 not responding, still trying'
+          w '<3>nfs: server 10.10.5.20 not responding, timed out'
+          w '<1>BUG: unable to handle kernel NULL pointer dereference at 0000000000000030'
+          w '<1>#PF: supervisor read access in kernel mode'
+          w '<4>Oops: 0000 [#1] PREEMPT SMP NOPTI'
+          w '<4>CPU: 3 PID: 48213 Comm: kworker/u16:2 Tainted: G           OE'
+          w '<4>Workqueue: rpciod rpc_async_schedule [sunrpc]'
+          w '<4>RIP: 0010:nfs4_proc_setattr+0x4c/0x130 [nfsv4]'
+          w '<4>Call Trace:'
+          w '<4> nfs_setattr+0x1b2/0x2f0 [nfs]'
+          w '<4> rpc_async_schedule+0x2d/0x50 [sunrpc]'
+          w '<4> process_one_work+0x16c/0x350'
+          w '<4>---[ end trace 0000000000000000 ]---'
+          echo written
       securityContext:
         privileged: true
       volumeMounts:

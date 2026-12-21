@@ -1,6 +1,7 @@
 # 選用：Node Problem Detector 讀取每台 Node 的 kernel log，
 # 把 kernel 卡住、檔案系統變唯讀、硬體錯誤等問題寫成 Node condition 與 Event。
-# k8s-state-collector 會把它們送到 VictoriaLogs，alerting/vmrule-generic.yaml 的 NodeProblem、NodeKernelError 會告警。
+# 同一個 Pod 的 kernel-log container 把完整的 kernel log（dmesg）印到 stdout，由 VLAgent 收進 VictoriaLogs，AI 才看得到前後文。
+# k8s-state-collector 會把 condition 與 Event 送到 VictoriaLogs，alerting/vmrule-generic.yaml 的 NodeProblem、NodeKernelError 會告警。
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -65,6 +66,18 @@ spec:
             limits: { memory: 80Mi }
           securityContext:
             privileged: true         # 讀取 /dev/kmsg 需要
+          volumeMounts:
+            - { name: kmsg, mountPath: /dev/kmsg, readOnly: true }
+        - name: kernel-log
+          image: ghcr.io/cooloo9871/ai-observability-agent:0.1.12
+          command: ["python", "/app/kmsg.py"]
+          resources:
+            requests: { cpu: 5m, memory: 20Mi }
+            limits: { memory: 50Mi }
+          securityContext:
+            privileged: true         # 讀取 /dev/kmsg 需要
+            runAsUser: 0
+            readOnlyRootFilesystem: true
           volumeMounts:
             - { name: kmsg, mountPath: /dev/kmsg, readOnly: true }
       volumes:
