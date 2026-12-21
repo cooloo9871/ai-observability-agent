@@ -124,6 +124,9 @@ class CollectTest(unittest.TestCase):
                           ("修好same", "修好 Deployment same"), ("image 打錯", "image 打錯")]:
             self.assertEqual(notify.label_names(raw, s), want)
         self.assertEqual(notify.label_names("app 壞了", []), "app 壞了")
+        node = [("對象", "叢集 a / Node w3")]
+        for raw, want in [("w3 節點檔案系統唯讀", "w3 Node 檔案系統唯讀"), ("w3 Node 壞了", "w3 Node 壞了"), ("w3 kernel 出錯", "Node w3 kernel 出錯"), ("節點 w3 kernel 出錯", "Node w3 kernel 出錯")]:
+            self.assertEqual(notify.label_names(raw, node), want)
 
     def test_unsafe_label_is_dropped(self):
         kind, v = collect.target_of({"namespace": 'a"} or up{x="', "pod": "p"})

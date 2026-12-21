@@ -27,3 +27,6 @@
 - DNS 解析不到某個主機名稱：先看這個名稱來自哪個 env、ConfigMap 或程式參數，判斷是不是打錯字或漏了網域（尤其是 https 的外部網址）。沒有證據時不要認定是少部署了一個 Service。
 - K8sStateStale：到該叢集檢查 kubectl -n monitoring get pod -l app.kubernetes.io/name=k8s-state-collector 和它的 log，通常是 Pod 沒在跑，或連不到中央的 VictoriaLogs。
 - ClusterMetricsMissing：該叢集的 vmagent 停了、連不到中央的 VictoriaMetrics，或整個叢集離線。先確認叢集本身是否正常，再看 vmagent 的 log。
+- NodeProblem、NodeKernelError：這是 Node 作業系統或硬體的問題，kubectl 修不好。先 kubectl cordon <Node> 避免新的 Pod 排上去，再登入該 Node 用 sudo dmesg -T 或 sudo journalctl -k 找原因。需要重開機或維修時，先 kubectl drain <Node> --ignore-daemonsets --delete-emptydir-data，修好後 kubectl uncordon <Node>。kernel 出錯很少見，就算只有一次也要通知（needs_action 為 true），請管理者登入 Node 確認；只有一次且沒有其他異常時，不需要 cordon。
+- KernelDeadlock、ReadonlyFilesystem、XfsShutdown、CperHardwareErrorFatal 這些 Node condition 由 Node Problem Detector 設定，問題排除後不會自己恢復。確認修好並等 5 分鐘後，刪除該 Node 上的 node-problem-detector Pod 讓它重新偵測：kubectl -n kube-system delete pod -l app.kubernetes.io/name=node-problem-detector --field-selector spec.nodeName=<Node>；Node 重開機也會清除。
+- NodePressure：MemoryPressure 先找該 Node 記憶體用量最高的 Pod；DiskPressure 先清掉沒在用的 image 和過大的 log；PIDPressure 找出產生大量 process 的 Pod。只調高驅逐門檻沒有解決問題。

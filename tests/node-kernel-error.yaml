@@ -1,0 +1,24 @@
+# 測試 Node Problem Detector：在 Pod 被排到的那台 Node 寫入一行假的 kernel 錯誤訊息，
+# 約 2 分鐘後會觸發 NodeKernelError。只是一行 log，不影響 Node；測完請刪除這個 Pod。
+apiVersion: v1
+kind: Pod
+metadata:
+  name: node-kernel-error-test
+  namespace: default
+spec:
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 0
+  tolerations:
+    - operator: Exists
+  containers:
+    - name: write
+      image: docker.io/library/busybox:1.36
+      command: ["sh", "-c", "echo 'BUG: unable to handle kernel NULL pointer dereference at 0000000000000010' > /dev/kmsg && echo written"]
+      securityContext:
+        privileged: true
+      volumeMounts:
+        - { name: kmsg, mountPath: /dev/kmsg }
+  volumes:
+    - name: kmsg
+      hostPath:
+        path: /dev/kmsg

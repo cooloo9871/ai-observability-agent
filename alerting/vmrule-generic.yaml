@@ -172,6 +172,31 @@ spec:
           annotations:
             summary: "節點磁碟剩餘不到 20%"
             description: "{{ $labels.instance }} 的 {{ $labels.mountpoint }} 剩餘 {{ $value | printf \"%.1f\" }}%，低於 15% 可能開始驅逐 Pod"
+        - alert: NodePressure
+          expr: max by (cluster, node, condition) (kube_node_status_condition{condition=~"MemoryPressure|DiskPressure|PIDPressure", status="true"}) == 1
+          for: 2m
+          labels: { severity: warning, alert_target: node }
+          annotations:
+            summary: "節點資源不足，kubelet 可能開始驅逐 Pod"
+            description: "節點 {{ $labels.node }} 回報 {{ $labels.condition }}"
+        # Ready 與資源壓力以外的 condition 為 True 都代表異常，例如 Node Problem Detector 回報的 KernelDeadlock、ReadonlyFilesystem
+        - alert: NodeProblem
+          expr: max by (cluster, node, condition) (kube_node_status_condition{condition!~"Ready|MemoryPressure|DiskPressure|PIDPressure", status="true"}) == 1
+          for: 1m
+          labels: { severity: critical, alert_target: node }
+          annotations:
+            summary: "節點的作業系統或硬體有問題"
+            description: "節點 {{ $labels.node }} 的 {{ $labels.condition }} 為 True"
+        # 需要安裝 node-problem-detector/。container 超過記憶體上限也會產生 OOMKilling，已由 PodOOMKilled 通知；
+        # 會變成 condition 的問題由 NodeProblem 通知
+        - alert: NodeKernelError
+          expr: |
+            sum by (cluster, node, reason) (increase(problem_counter{reason!="OOMKilling"}[10m])) > 0
+            unless on (cluster, node, reason) max by (cluster, node, reason) (problem_gauge)
+          labels: { severity: warning, alert_target: node }
+          annotations:
+            summary: "節點的 kernel 出現錯誤訊息"
+            description: "節點 {{ $labels.node }} 在 10 分鐘內出現 {{ $value | printf \"%.0f\" }} 次 {{ $labels.reason }}"
     - name: generic.storage
       interval: 1m
       rules:

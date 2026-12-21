@@ -36,6 +36,7 @@ def unify_terms(text):
 
 def label_names(title, sections):
     """標題提到告警對象卻沒寫類型時補上，例如 app 連不到 DB -> container app 連不到 DB。"""
+    title = unify_terms(title)       # 先把「節點 w3」統一成 Node w3，才不會重複補上類型
     place = next((x for t, x in sections if t == PLACE), "")
     kinds = {}
     for part in re.split(r" / |\n", place):
@@ -45,6 +46,9 @@ def label_names(title, sections):
                 kinds.setdefault(n, kind)
     for n in sorted(kinds, key=len, reverse=True):
         m = re.search(rf"(?<![\w./-]){re.escape(n)}(?![\w./-])", title, flags=re.A)
+        after = "|".join([re.escape(kinds[n])] + [zh for zh, en in TERMS.items() if en.lower() == kinds[n].lower()])
+        if m and re.match(rf"\s*({after})(?![A-Za-z])", title[m.end():], flags=re.I):   # 類型寫在名稱後面，例如 w3 節點
+            continue
         if m and not re.search(r"(namespace|Deployment|StatefulSet|DaemonSet|ReplicaSet|Job|Pod|container|Service|HPA|PVC|Node|ConfigMap|叢集|主機名稱|image)\s*$", title[:m.start()], flags=re.I):
             head = title[:m.start()]
             title = head + (" " if re.search(r"[\w]$", head) else "") + f"{kinds[n]} {title[m.start():]}"

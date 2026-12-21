@@ -205,6 +205,46 @@ kubectl delete -f tests/faulty-apps.yaml
 
 The installation is complete.
 
+## Optional: detect Node problems
+
+Kubernetes does not see problems inside the operating system of a Node, such as a kernel error or a file system that became read-only. [Node Problem Detector](https://github.com/kubernetes/node-problem-detector) reads the kernel log of every Node and reports them. It does not conflict with the collector, they work together:
+
+```
+kernel log ─▶ Node Problem Detector ─▶ Node conditions, Events ─▶ k8s-state-collector ─▶ VictoriaLogs ─▶ ai-agent
+                                    └▶ metrics ─▶ VMAgent ─▶ VictoriaMetrics ─▶ alerts
+```
+
+Install it as a DaemonSet in `kube-system`. The container is privileged, because it reads `/dev/kmsg`:
+
+```bash
+kubectl apply -f node-problem-detector/
+kubectl -n kube-system rollout status ds/node-problem-detector
+kubectl get node -o custom-columns='NODE:.metadata.name,CONDITIONS:.status.conditions[*].type'
+```
+
+Every Node should now list `KernelDeadlock` and `ReadonlyFilesystem`. The rules are already part of `alerting/vmrule-generic.yaml`:
+
+| Alert | Fires when |
+|---|---|
+| `NodeProblem` | A Node condition other than `Ready` and the pressure conditions is `True`, for example `ReadonlyFilesystem` |
+| `NodeKernelError` | The kernel logged an error once, for example `KernelOops`, `Ext4Error` or `TaskHung` |
+| `NodePressure` | The kubelet reports `MemoryPressure`, `DiskPressure` or `PIDPressure`. This one works without Node Problem Detector |
+
+A condition such as `ReadonlyFilesystem` stays `True` after the problem is fixed. Wait 5 minutes, then delete the detector Pod on that Node to check again:
+
+```bash
+kubectl -n kube-system delete pod -l app.kubernetes.io/name=node-problem-detector --field-selector spec.nodeName=<node>
+```
+
+To test it, write a fake kernel error on one Node. A `NodeKernelError` email should arrive after about 3 minutes:
+
+```bash
+kubectl apply -f tests/node-kernel-error.yaml
+kubectl delete -f tests/node-kernel-error.yaml
+```
+
+In another cluster, apply the same directory there. Its `VMAgent` sends the metrics to the central VictoriaMetrics.
+
 ## Add another cluster
 
 Only the collectors run in the other cluster. The agent, the LLM and the mail settings stay in the central one.
@@ -334,6 +374,7 @@ kubectl delete clusterrolebinding,clusterrole ai-agent-readonly
 kubectl delete -f alerting/        # also removes the VMAlert named vmalert
 kubectl delete -k .
 kubectl -n monitoring delete secret ai-agent-llm
+kubectl delete -f node-problem-detector/ --ignore-not-found
 ```
 
 Then restore your previous alerting from the backup made in step 8, if you had any.
@@ -347,6 +388,7 @@ Then restore your previous alerting from the backup made in step 8, if you had a
 - While the agent is down, only the `AIAgentDown` email is sent. Alertmanager resends alerts that are still firing after it recovers.
 - Kubernetes state is up to one minute old. ConfigMap contents are never collected, so the AI can only name the ConfigMap to check.
 - Commands are validated against the API schema of the central cluster, which can differ slightly from another Kubernetes version.
+- `NodeKernelError` ignores `OOMKilling`, because the kernel logs it for every container that exceeds its memory limit. `PodOOMKilled` reports those.
 - `PVCAlmostFull` needs a storage driver that reports volume usage. `local-path` does not.
 
 ## Development
@@ -379,7 +421,7 @@ python3 tests/e2e/run.py down
 Images are published to `ghcr.io/cooloo9871/ai-observability-agent` for amd64 and arm64. Pushing a `v*` tag runs the tests and publishes a new version:
 
 ```bash
-git tag v0.1.10 && git push origin v0.1.10
+git tag v0.1.11 && git push origin v0.1.11
 # then update the image tag in deploy/deployment.yaml and collector/collector.yaml
 ```
 
