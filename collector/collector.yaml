@@ -73,7 +73,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: collector
-          image: ghcr.io/cooloo9871/ai-observability-agent:0.1.10
+          image: ghcr.io/cooloo9871/ai-observability-agent:0.1.11
           command: ["python", "/app/collector.py"]
           env:
             - name: CLUSTER_NAME

@@ -5,7 +5,7 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: node-problem-detector
-  namespace: kube-system
+  namespace: monitoring
 ---
 # system:node-problem-detector 是 Kubernetes 內建的 ClusterRole：只能更新 Node 的狀態與寫入 Event
 apiVersion: rbac.authorization.k8s.io/v1
@@ -19,13 +19,13 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: node-problem-detector
-    namespace: kube-system
+    namespace: monitoring
 ---
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
   name: node-problem-detector
-  namespace: kube-system
+  namespace: monitoring
   labels:
     app.kubernetes.io/name: node-problem-detector
 spec:
@@ -77,7 +77,7 @@ apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMPodScrape
 metadata:
   name: node-problem-detector
-  namespace: kube-system
+  namespace: monitoring
 spec:
   selector:
     matchLabels:

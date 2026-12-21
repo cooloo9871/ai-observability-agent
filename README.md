@@ -214,11 +214,11 @@ kernel log ─▶ Node Problem Detector ─▶ Node conditions, Events ─▶ k8
                                     └▶ metrics ─▶ VMAgent ─▶ VictoriaMetrics ─▶ alerts
 ```
 
-Install it as a DaemonSet in `kube-system`. The container is privileged, because it reads `/dev/kmsg`:
+Install it as a DaemonSet in `monitoring`. The container is privileged, because it reads `/dev/kmsg`, so the namespace must not enforce the `baseline` or `restricted` Pod Security Standard:
 
 ```bash
 kubectl apply -f node-problem-detector/
-kubectl -n kube-system rollout status ds/node-problem-detector
+kubectl -n monitoring rollout status ds/node-problem-detector
 kubectl get node -o custom-columns='NODE:.metadata.name,CONDITIONS:.status.conditions[*].type'
 ```
 
@@ -233,7 +233,7 @@ Every Node should now list `KernelDeadlock` and `ReadonlyFilesystem`. The rules 
 A condition such as `ReadonlyFilesystem` stays `True` after the problem is fixed. Wait 5 minutes, then delete the detector Pod on that Node to check again:
 
 ```bash
-kubectl -n kube-system delete pod -l app.kubernetes.io/name=node-problem-detector --field-selector spec.nodeName=<node>
+kubectl -n monitoring delete pod -l app.kubernetes.io/name=node-problem-detector --field-selector spec.nodeName=<node>
 ```
 
 To test it, write a fake kernel error on one Node. A `NodeKernelError` email should arrive after about 3 minutes:
@@ -362,6 +362,13 @@ kubectl apply -k .
 kubectl apply -f alerting/
 ```
 
+From v0.1.10 with Node Problem Detector installed: it moved from `kube-system` to `monitoring`. Remove the old one, then apply `node-problem-detector/` again:
+
+```bash
+kubectl -n kube-system delete daemonset,serviceaccount,vmpodscrape node-problem-detector --ignore-not-found
+kubectl apply -f node-problem-detector/
+```
+
 From v0.1.6 or older: add `CLUSTER_NAME=<name>` to `config/settings.env` before applying, and remove the permissions the agent no longer needs:
 
 ```bash
@@ -421,7 +428,7 @@ python3 tests/e2e/run.py down
 Images are published to `ghcr.io/cooloo9871/ai-observability-agent` for amd64 and arm64. Pushing a `v*` tag runs the tests and publishes a new version:
 
 ```bash
-git tag v0.1.11 && git push origin v0.1.11
+git tag v0.1.12 && git push origin v0.1.12
 # then update the image tag in deploy/deployment.yaml and collector/collector.yaml
 ```
 
