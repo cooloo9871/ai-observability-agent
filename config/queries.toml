@@ -93,14 +93,15 @@ query = '''max by (namespace, pod) (kube_pod_info{node="$node"}) * on (namespace
 title = "Node Problem Detector 在 1 小時內偵測到的 kernel 問題（次數）"
 query = '''sum by (reason) (increase(problem_counter{node="$node"}[1h])) > 0'''
 # kernel log 由 node-problem-detector/ 的 kernel-log container 收集，沒安裝時這兩段沒有資料
+# 要限定 Pod 名稱：image 掃描工具（例如 trivy-operator）的臨時 Pod 會沿用同樣的 container 名稱
 [[logs.node]]
 title = "kernel log（dmesg）：warning 以上的訊息（60 分鐘）"
-query = '''kubernetes.container_name:="kernel-log" kubernetes.pod_node_name:="$node" ~"kernel (emerg|alert|crit|err|warning): " | sort by (_time desc) limit 40'''
+query = '''kubernetes.container_name:="kernel-log" kubernetes.pod_name:~"^node-problem-detector-" kubernetes.pod_node_name:="$node" ~"kernel (emerg|alert|crit|err|warning): " | sort by (_time desc) limit 40'''
 minutes = 60
 limit = 40
 [[logs.node]]
 title = "kernel log（dmesg）：最後 40 筆"
-query = '''kubernetes.container_name:="kernel-log" kubernetes.pod_node_name:="$node" | sort by (_time desc) limit 40'''
+query = '''kubernetes.container_name:="kernel-log" kubernetes.pod_name:~"^node-problem-detector-" kubernetes.pod_node_name:="$node" | sort by (_time desc) limit 40'''
 minutes = 60
 limit = 40
 

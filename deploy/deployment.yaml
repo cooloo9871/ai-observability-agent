@@ -26,7 +26,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: ai-agent
-          image: ghcr.io/cooloo9871/ai-observability-agent:0.1.12
+          image: ghcr.io/cooloo9871/ai-observability-agent:0.1.13
           envFrom:
             - configMapRef:
                 name: ai-agent-settings

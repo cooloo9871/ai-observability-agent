@@ -69,7 +69,7 @@ spec:
           volumeMounts:
             - { name: kmsg, mountPath: /dev/kmsg, readOnly: true }
         - name: kernel-log
-          image: ghcr.io/cooloo9871/ai-observability-agent:0.1.12
+          image: ghcr.io/cooloo9871/ai-observability-agent:0.1.13
           command: ["python", "/app/kmsg.py"]
           resources:
             requests: { cpu: 5m, memory: 20Mi }

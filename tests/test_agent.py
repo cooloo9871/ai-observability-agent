@@ -598,8 +598,8 @@ class KernelLog(unittest.TestCase):
 
     def test_node_queries_read_the_kernel_log(self):
         q = [x["query"] for x in collect.load_queries()["logs"]["node"]]
-        self.assertTrue(q and all('container_name:="kernel-log"' in x and '"$node"' in x for x in q))
-        self.assertRegex(kmsg.line(4, 0, "x"), q[0].split("~")[1].split('"')[1])
+        self.assertTrue(q and all('container_name:="kernel-log"' in x and 'pod_name:~"^node-problem-detector-"' in x and '"$node"' in x for x in q))
+        self.assertRegex(kmsg.line(4, 0, "x"), q[0].split("~")[-1].split('"')[1])
 
 
 class SmtpTls(unittest.TestCase):
