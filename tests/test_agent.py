@@ -10,6 +10,8 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
@@ -403,6 +405,159 @@ class MainTest(unittest.TestCase):
         subject, text, _ = send.call_args.args
         self.assertIn("分析失敗", subject)
         self.assertIn("CrashLoop", text)
+
+
+class LlmCheckTest(unittest.TestCase):
+    """定期的 LLM 檢查與 ai_agent_llm_up 指標。"""
+
+    def setUp(self):
+        main.llm.update(up=None, at=None, error="")
+        main.analyzing.clear()
+        self.addCleanup(main.analyzing.clear)
+
+    @contextlib.contextmanager
+    def llm_server(self, code, body):
+        """真的 HTTP server，回傳固定內容；收到的請求放在 seen。"""
+        seen = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                data = json.dumps(body).encode()
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with mock.patch.object(clients.settings, "LLM_URL", f"http://127.0.0.1:{server.server_address[1]}"), \
+                 mock.patch.object(clients.settings, "LLM_MODEL", "local-main"):
+                yield seen
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_model_not_found_is_reported_with_the_reason(self):
+        with self.llm_server(400, {"detail": "Model not found"}), self.assertLogs("agent", "WARNING") as logs:
+            main.check_llm()
+            main.check_llm()
+        self.assertEqual(main.llm_metrics(), ["ai_agent_llm_up 0", """ai_agent_llm_check_failed{reason="HTTP 400: {'detail': 'Model not found'}"} 1"""])
+        self.assertEqual(len(logs.output), 1)   # 原因沒變就不重複寫 log
+        self.assertIn("Model not found", logs.output[0])
+
+    def test_working_llm_is_up_and_the_check_uses_tool_calling(self):
+        ok = {"choices": [{"message": {"content": "", "tool_calls": [{"id": "1", "function": {"name": "ping", "arguments": "{}"}}]}}]}
+        with self.llm_server(200, ok) as seen:
+            main.check_llm()
+        self.assertEqual(main.llm_metrics(), ["ai_agent_llm_up 1"])
+        self.assertEqual(seen[0]["tools"][0]["function"]["name"], "ping")
+
+    def test_model_that_does_not_call_the_tool_is_down(self):
+        with self.llm_server(200, {"choices": [{"message": {"content": "pong"}}]}):
+            main.check_llm()
+        self.assertEqual(main.llm_metrics()[0], "ai_agent_llm_up 0")
+        self.assertIn("沒有呼叫工具", main.llm_metrics()[1])
+
+    def test_unreachable_llm_is_down_and_recovers(self):
+        with mock.patch.object(clients.settings, "LLM_URL", "http://127.0.0.1:1"):
+            main.check_llm()
+        self.assertEqual(main.llm_metrics()[0], "ai_agent_llm_up 0")
+        with mock.patch.object(clients, "llm_check"):
+            main.check_llm()
+        self.assertEqual(main.llm_metrics(), ["ai_agent_llm_up 1"])
+
+    def test_check_uses_a_short_timeout(self):
+        with mock.patch.object(clients, "_open", return_value='{"choices":[{"message":{"tool_calls":[{}]}}]}') as o, \
+             mock.patch.object(clients.settings, "LLM_URL", "http://llm.test"):
+            clients.llm_check()
+        self.assertEqual(o.call_args.args[1], clients.settings.LLM_CHECK_TIMEOUT)
+        self.assertLessEqual(clients.settings.LLM_CHECK_TIMEOUT, 30)
+
+    def test_reason_is_a_valid_masked_label_value(self):
+        main.llm.update(up=0, at=time.monotonic(), error='HTTP 401: {"error":"bad\\key"}\npassword=hunter2 ' + "x" * 500)
+        line = main.llm_metrics()[1]
+        reason = re.fullmatch(r'ai_agent_llm_check_failed\{reason="([^"\\\n]*)"\} 1', line).group(1)
+        self.assertLessEqual(len(reason), 150)
+        self.assertNotIn("hunter2", reason)
+
+    def test_no_metric_when_disabled_or_before_the_first_result(self):
+        self.assertEqual(main.llm_metrics(), [])                 # LLM_CHECK_INTERVAL=0，檢查沒有啟動
+        main.llm["at"] = time.monotonic()
+        self.assertEqual(main.llm_metrics(), [])                 # 剛啟動，正常重啟不會出現 0
+
+    def test_stuck_check_counts_as_down(self):
+        old = time.monotonic() - 3 * main.settings.LLM_CHECK_INTERVAL - main.settings.LLM_CHECK_TIMEOUT - 1
+        for up in (1, None):
+            main.llm.update(up=up, at=old)
+            self.assertEqual(main.llm_metrics(), ["ai_agent_llm_up 0", 'ai_agent_llm_check_failed{reason="檢查沒有回應"} 1'])
+
+    def test_check_waits_for_a_running_analysis(self):
+        main.analyzing.set()
+        order = []
+        sleeps = iter([None, None, main.analyzing.clear])
+
+        def sleep(_):
+            order.append("sleep")
+            (next(sleeps) or (lambda: None))()
+        with mock.patch.object(main.time, "sleep", side_effect=sleep), \
+             mock.patch.object(clients, "llm_check", side_effect=lambda: order.append("check")):
+            main.check_llm()
+        self.assertEqual(order, ["sleep", "sleep", "sleep", "check"])
+
+    def test_check_does_not_wait_forever(self):
+        main.analyzing.set()
+        with mock.patch.object(main.time, "sleep") as sleep, mock.patch.object(clients, "llm_check") as check:
+            main.check_llm()
+        self.assertEqual(sleep.call_count, main.settings.LLM_CHECK_INTERVAL)
+        check.assert_called_once()
+
+    def test_analysis_marks_itself_as_running_and_always_clears(self):
+        seen = []
+
+        def fake(*args):
+            seen.append(main.analyzing.is_set())
+            raise clients.QueryError("HTTP 400: Model not found")
+        with mock.patch.object(analyze, "analyze", side_effect=fake), mock.patch.object(notify, "send"):
+            main.report("X", "警告", "ctx", "task", [])
+        self.assertEqual(seen, [True])
+        self.assertFalse(main.analyzing.is_set())
+
+    def test_slow_llm_check_does_not_block_analysis(self):
+        """檢查卡在 LLM 時，分析照常完成。"""
+        release, started = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def stuck():
+            started.set()
+            release.wait(10)
+        with mock.patch.object(clients, "llm_check", side_effect=stuck), \
+             mock.patch.object(analyze, "analyze", return_value=({"title": "t", "summary": "s"}, [])), \
+             mock.patch.object(notify, "send") as send:
+            t = threading.Thread(target=main.check_llm, daemon=True)
+            t.start()
+            self.assertTrue(started.wait(5))
+            self.assertTrue(main.report("X", "警告", "ctx", "task", [])[0])
+            send.assert_called_once()
+            self.assertTrue(t.is_alive())
+            release.set()
+            t.join(5)
+
+    def test_metrics_endpoint_exposes_llm_up(self):
+        main.llm.update(up=1, at=time.monotonic(), error="")
+        server = ThreadingHTTPServer(("127.0.0.1", 0), main.Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with mock.patch.object(clients, "k8s_sync", return_value={}):
+            body = urllib.request.urlopen(f"http://127.0.0.1:{server.server_address[1]}/metrics", timeout=5).read().decode()
+        self.assertIn("ai_agent_llm_up 1\n", body)
+        for name in ("ai_agent_analysis_failed_total", "ai_agent_mail_failed_total", "ai_agent_queue_length"):   # 告警規則用到的指標
+            self.assertRegex(body, rf"(?m)^{name} \d+$")
 
 
 class NotifyTest(unittest.TestCase):

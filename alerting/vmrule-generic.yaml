@@ -241,16 +241,62 @@ spec:
           annotations:
             summary: "K8s 狀態停止更新"
             description: "叢集 {{ $labels.cluster }} 的 k8s-state-collector 超過 10 分鐘沒有送資料，分析時會看不到 K8s 物件和 Events"
+    # 平台自己的問題：alertname 以 AIAgent 開頭的規則都不經過 agent，由 Alertmanager 直接寄信（見 vmalertmanagerconfig.yaml）
+    # 彙總只保留 cluster：agent 每次重啟都是新的 Pod，保留 pod 標籤會讓計數斷掉、同一件事重複寄信
     - name: ai-agent
       interval: 30s
       rules:
-        - alert: AIAgentDown             # 唯一不經過 agent、直接寄信的告警
+        - alert: AIAgentDown
           expr: up{namespace="monitoring", service="ai-agent"} == 0 or absent(up{namespace="monitoring", service="ai-agent"})
           for: 5m
           labels: { severity: critical }
           annotations:
-            summary: "AI agent 停止運作"
+            summary: "AI agent 停止運作，告警暫時不會寄出"
             description: "在它恢復之前不會收到其他告警信。請執行：kubectl -n monitoring describe pod -l app.kubernetes.io/name=ai-agent"
+        # agent 每 5 分鐘用一個很小的 tool-calling 請求測試 LLM。連續 10 分鐘都失敗才通知，LLM 短暫中斷不會寄信
+        # last_over_time：agent 重啟的空檔不會讓 10 分鐘重新計算
+        - alert: AIAgentLLMDown
+          expr: min by (cluster) (last_over_time(ai_agent_llm_up[3m])) == 0
+          for: 10m
+          labels: { severity: critical }
+          annotations:
+            summary: "LLM 連不上或不能用，告警信暫時沒有 AI 分析"
+            description: >-
+              ai-agent 對 LLM 的定期測試（含 tool calling）已經連續失敗超過 10 分鐘，這段時間的告警信只有原始資料。
+              原因：{{ range query "ai_agent_llm_check_failed" }}{{ .Labels.reason }}　{{ end }}
+              請確認 config/settings.env 的 LLM_URL、LLM_MODEL 和 Secret ai-agent-llm，再執行：
+              kubectl -n monitoring exec -i deploy/ai-agent -- python - < scripts/check_connections.py
+        # 2 天內失敗 2 次以上才通知：只失敗一次（LLM 剛好逾時）不寄信；一天只失敗一次的情況，第二天會通知
+        # 第二個條件：最後一次失敗的 12 小時後自動解除，不會修好了還每天提醒
+        - alert: AIAgentAnalysisFailing
+          expr: |
+            sum by (cluster) (increase(ai_agent_analysis_failed_total[2d])) >= 2
+            and sum by (cluster) (increase(ai_agent_analysis_failed_total[12h])) > 0
+          labels: { severity: warning }
+          annotations:
+            summary: "AI 分析一直失敗"
+            description: >-
+              過去 2 天有 {{ $value }} 次 AI 分析失敗，那些告警信只有原始資料、沒有原因和解法。
+              查看每次失敗的原因：kubectl -n monitoring logs deploy/ai-agent | grep "AI 分析失敗"
+        # 寄信重試 3 次都失敗才會計數，所以一次就通知
+        - alert: AIAgentMailFailing
+          expr: sum by (cluster) (increase(ai_agent_mail_failed_total[1h])) > 0
+          labels: { severity: critical }
+          annotations:
+            summary: "AI agent 寄信失敗，有告警沒有通知到人"
+            description: >-
+              過去 1 小時有 {{ $value }} 封分析結果重試 3 次都寄不出去。
+              查看原因：kubectl -n monitoring logs deploy/ai-agent | grep "寄信失敗"
+              注意：這封通知和 agent 如果用同一個 SMTP 帳號，帳號或密碼失效時連這封也收不到。
+        - alert: AIAgentQueueStuck
+          expr: max by (cluster) (ai_agent_queue_length) > 0
+          for: 30m
+          labels: { severity: warning }
+          annotations:
+            summary: "AI agent 的告警一直沒有處理完"
+            description: >-
+              等待分析的告警已經連續 30 分鐘沒有清空（目前 {{ $value }} 組），新的告警信會延遲。
+              可能是告警太多，或 agent 卡住。查看它正在做什麼：kubectl -n monitoring logs deploy/ai-agent --tail=50
     - name: generic.target
       interval: 30s
       rules:

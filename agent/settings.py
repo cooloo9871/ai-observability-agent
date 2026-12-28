@@ -30,6 +30,8 @@ LLM_TIMEOUT = _int("LLM_TIMEOUT", 90)
 LLM_MAX_TOKENS = _int("LLM_MAX_TOKENS", 4096)           # 避免模型偶爾生成停不下來
 MAX_TOOL_ROUNDS = _int("MAX_TOOL_ROUNDS", 5)
 ANALYSIS_BUDGET = _int("ANALYSIS_BUDGET", 300)
+LLM_CHECK_INTERVAL = _int("LLM_CHECK_INTERVAL", 300)     # 定期確認 LLM 可用（含 tool calling），0 = 關閉
+LLM_CHECK_TIMEOUT = _int("LLM_CHECK_TIMEOUT", 20)
 
 SMTP_HOST = os.environ.get("SMTP_HOST", "smtp.gmail.com")
 SMTP_PORT = _int("SMTP_PORT", 587)

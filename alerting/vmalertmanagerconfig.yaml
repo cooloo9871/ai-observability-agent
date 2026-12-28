@@ -1,5 +1,6 @@
 # 所有告警都交給 AI agent，由它分析後寄一封信。
-# 只有 agent 自己停止運作時，才由 Alertmanager 直接寄信通知。
+# 只有平台自己的問題（alertname 以 AIAgent 開頭：agent 停止、LLM 不能用、分析或寄信失敗、告警處理不完）
+# 由 Alertmanager 直接寄信通知，不經過 agent。這個 route 排在前面，符合的告警不會再送給 agent。
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMAlertmanagerConfig
 metadata:
@@ -14,7 +15,7 @@ spec:
     repeat_interval: 24h             # 一直沒處理的問題，每天提醒一次
     routes:
       - matchers:
-          - alertname="AIAgentDown"
+          - alertname=~"AIAgent.+"
         receiver: "gmail"
       - matchers:
           - severity=~"critical|warning"
@@ -47,4 +48,4 @@ spec:
           #   insecureSkipVerify: true
           send_resolved: false
           headers:
-            Subject: "[嚴重] AI agent 停止運作，告警暫時不會寄出"
+            Subject: '[{{ if eq .CommonLabels.severity "critical" }}嚴重{{ else }}警告{{ end }}] {{ .CommonAnnotations.summary }}'
