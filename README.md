@@ -24,6 +24,8 @@ VMAlert ─▶ Alertmanager ─▶ ai-agent ◀── hourly patrol
 
 Run every command from a machine with `kubectl` access and cluster-admin rights. Everything is installed in the `monitoring` namespace.
 
+The steps below add the agent to a cluster that already runs VictoriaMetrics and VictoriaLogs. To build the whole platform on an empty cluster, including the Operator, storage, exporters, alerting and Perses dashboards, follow the [deployment guide](docs/deploy/ai-observability-deploy.md) (Traditional Chinese).
+
 ### Step 1. Check the prerequisites
 
 | Component | Purpose |
@@ -444,6 +446,9 @@ Then restore your previous alerting from the backup made in step 8, if you had a
 | `alerting/` | Alert rules and routing |
 | `scripts/` | Connection check and query validation |
 | `tests/` | Unit tests, faulty workloads and end-to-end scenarios |
+| `platform/` | kube-state-metrics and the recording rules for the dashboards, applied by the deployment guide |
+| `perses/dashboards/` | Perses dashboards: 2 log dashboards and 21 [community dashboards](perses/dashboards/README.md) (Apache-2.0) |
+| `docs/deploy/` | Deployment guide for the whole platform (Traditional Chinese) and the architecture diagram |
 
 ```bash
 python3 -m unittest discover -s tests
