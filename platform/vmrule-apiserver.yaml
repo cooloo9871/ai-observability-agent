@@ -1,0 +1,103 @@
+# kube-apiserver 的 recording rule：請求率、延遲分位數與 30 天可用率，API server 面板會用到。
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: apiserver-recording
+  namespace: monitoring
+spec:
+  groups:
+    - name: kube-apiserver.rules
+      interval: 30s
+      rules:
+        # 請求率 by code/resource（read / write）
+        - record: code_resource:apiserver_request_total:rate5m
+          expr: |
+            sum by (cluster, code, resource) (
+              rate(apiserver_request_total{job="kube-apiserver", verb=~"LIST|GET"}[5m])
+            )
+          labels:
+            verb: read
+        - record: code_resource:apiserver_request_total:rate5m
+          expr: |
+            sum by (cluster, code, resource) (
+              rate(apiserver_request_total{job="kube-apiserver", verb=~"POST|PUT|PATCH|DELETE"}[5m])
+            )
+          labels:
+            verb: write
+        # 延遲分位數（verb 正規化成 read/write，面板是這樣查的）
+        - record: cluster_quantile:apiserver_request_sli_duration_seconds:histogram_quantile
+          expr: |
+            histogram_quantile(0.99, sum by (cluster, le, resource) (
+              rate(apiserver_request_sli_duration_seconds_bucket{job="kube-apiserver", subresource!~"proxy|attach|log|exec|portforward", verb=~"LIST|GET"}[5m])
+            )) > 0
+          labels:
+            quantile: "0.99"
+            verb: read
+        - record: cluster_quantile:apiserver_request_sli_duration_seconds:histogram_quantile
+          expr: |
+            histogram_quantile(0.99, sum by (cluster, le, resource) (
+              rate(apiserver_request_sli_duration_seconds_bucket{job="kube-apiserver", subresource!~"proxy|attach|log|exec|portforward", verb=~"POST|PUT|PATCH|DELETE"}[5m])
+            )) > 0
+          labels:
+            quantile: "0.99"
+            verb: write
+        - record: cluster_quantile:apiserver_request_sli_duration_seconds:histogram_quantile
+          expr: |
+            histogram_quantile(0.9, sum by (cluster, le, resource) (
+              rate(apiserver_request_sli_duration_seconds_bucket{job="kube-apiserver", subresource!~"proxy|attach|log|exec|portforward", verb=~"LIST|GET"}[5m])
+            )) > 0
+          labels:
+            quantile: "0.9"
+            verb: read
+        - record: cluster_quantile:apiserver_request_sli_duration_seconds:histogram_quantile
+          expr: |
+            histogram_quantile(0.9, sum by (cluster, le, resource) (
+              rate(apiserver_request_sli_duration_seconds_bucket{job="kube-apiserver", subresource!~"proxy|attach|log|exec|portforward", verb=~"POST|PUT|PATCH|DELETE"}[5m])
+            )) > 0
+          labels:
+            quantile: "0.9"
+            verb: write
+        - record: cluster_quantile:apiserver_request_sli_duration_seconds:histogram_quantile
+          expr: |
+            histogram_quantile(0.5, sum by (cluster, le, resource) (
+              rate(apiserver_request_sli_duration_seconds_bucket{job="kube-apiserver", subresource!~"proxy|attach|log|exec|portforward", verb=~"LIST|GET"}[5m])
+            )) > 0
+          labels:
+            quantile: "0.5"
+            verb: read
+        - record: cluster_quantile:apiserver_request_sli_duration_seconds:histogram_quantile
+          expr: |
+            histogram_quantile(0.5, sum by (cluster, le, resource) (
+              rate(apiserver_request_sli_duration_seconds_bucket{job="kube-apiserver", subresource!~"proxy|attach|log|exec|portforward", verb=~"POST|PUT|PATCH|DELETE"}[5m])
+            )) > 0
+          labels:
+            quantile: "0.5"
+            verb: write
+        # 30 天可用率（簡化版：1 - 5xx 比例；需累積資料才有意義）
+        - record: apiserver_request:availability30d
+          expr: |
+            1 - (
+              sum by (cluster) (increase(apiserver_request_total{job="kube-apiserver", code=~"5.."}[30d]))
+              /
+              sum by (cluster) (increase(apiserver_request_total{job="kube-apiserver"}[30d]))
+            )
+          labels:
+            verb: all
+        - record: apiserver_request:availability30d
+          expr: |
+            1 - (
+              sum by (cluster) (increase(apiserver_request_total{job="kube-apiserver", verb=~"LIST|GET", code=~"5.."}[30d]))
+              /
+              sum by (cluster) (increase(apiserver_request_total{job="kube-apiserver", verb=~"LIST|GET"}[30d]))
+            )
+          labels:
+            verb: read
+        - record: apiserver_request:availability30d
+          expr: |
+            1 - (
+              sum by (cluster) (increase(apiserver_request_total{job="kube-apiserver", verb=~"POST|PUT|PATCH|DELETE", code=~"5.."}[30d]))
+              /
+              sum by (cluster) (increase(apiserver_request_total{job="kube-apiserver", verb=~"POST|PUT|PATCH|DELETE"}[30d]))
+            )
+          labels:
+            verb: write

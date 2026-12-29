@@ -1,0 +1,263 @@
+# Written for this project (MIT, see the LICENSE at the repository root). Uses the Perses datasource "victorialogs-datasource".
+kind: Dashboard
+metadata:
+  name: kubernetes-logs-explorer
+  project: demo
+spec:
+  display:
+    name: Kubernetes / Logs / Explorer
+  duration: 1h
+  refreshInterval: 1m
+  variables:
+    - kind: ListVariable
+      spec:
+        name: namespace
+        display:
+          name: Namespace
+        allowAllValue: true
+        allowMultiple: false
+        customAllValue: ".*"
+        defaultValue: default
+        plugin:
+          kind: VictoriaLogsFieldValuesVariable
+          spec:
+            field: kubernetes.pod_namespace
+            query: '*'
+    - kind: ListVariable
+      spec:
+        name: pod
+        display:
+          name: Pod
+        allowAllValue: true
+        allowMultiple: false
+        customAllValue: ".*"
+        defaultValue: $__all
+        plugin:
+          kind: VictoriaLogsFieldValuesVariable
+          spec:
+            field: kubernetes.pod_name
+            query: 'kubernetes.pod_namespace:~"^($namespace)$"'
+    - kind: ListVariable
+      spec:
+        name: container
+        display:
+          name: Container
+        allowAllValue: true
+        allowMultiple: false
+        customAllValue: ".*"
+        defaultValue: $__all
+        plugin:
+          kind: VictoriaLogsFieldValuesVariable
+          spec:
+            field: kubernetes.container_name
+            query: 'kubernetes.pod_namespace:~"^($namespace)$" kubernetes.pod_name:~"^($pod)$"'
+    - kind: ListVariable
+      spec:
+        name: level
+        display:
+          name: 等級
+        allowAllValue: true
+        allowMultiple: false
+        customAllValue: ".*"
+        defaultValue: $__all
+        plugin:
+          kind: StaticListVariable
+          spec:
+            values:
+              - { label: "Error", value: "error" }
+              - { label: "Warn", value: "warn" }
+              - { label: "Error + Warn", value: "error|warn" }
+              - { label: "Info", value: "info" }
+              - { label: "Debug", value: "debug" }
+              - { label: "未判定", value: "other" }
+    - kind: TextVariable
+      spec:
+        name: search
+        display:
+          name: 關鍵字
+        value: ''
+        constant: false
+    - kind: TextVariable
+      spec:
+        name: exclude
+        display:
+          name: 排除
+        value: ''
+        constant: false
+    - kind: TextVariable
+      spec:
+        name: filter
+        display:
+          name: 進階條件（LogsQL）
+        value: ''
+        constant: false
+    # 自動判斷等級的共用規則，隱藏變數，所有面板共用
+    - kind: TextVariable
+      spec:
+        name: normalize
+        display:
+          name: normalize
+          hidden: true
+        value: '| format "<level><log.level><severity><lvl>" as lv0 | extract if (lv0:"") "level=<lv1> " from _msg | format if (lv1:in(err,ERR,Err,error,ERROR,Error,fatal,FATAL,Fatal,panic,PANIC,Panic,crit,CRIT,Crit,critical,CRITICAL,Critical,alert,ALERT,Alert,emerg,EMERG,Emerg,warn,WARN,Warn,warning,WARNING,Warning,info,INFO,Info,notice,NOTICE,Notice,debug,DEBUG,Debug,trace,TRACE,Trace)) "<lv1>" as lv0 | format if (lv0:in(e,E,err,ERR,Err,error,ERROR,Error,fatal,FATAL,Fatal,panic,PANIC,Panic,dpanic,DPANIC,Dpanic,crit,CRIT,Crit,critical,CRITICAL,Critical,alert,ALERT,Alert,emerg,EMERG,Emerg,emergency,EMERGENCY,Emergency,severe,SEVERE,Severe,50,60) or (lv0:"" _msg:(contains_any(ERROR,ERR,FATAL,FTL,CRITICAL,PANIC,SEVERE) or "level=error" or "level=\"error" or "error]" or "\terror\t" or ": error: " or "level=ERROR" or "level=\"ERROR" or "ERROR]" or "\tERROR\t" or ": ERROR: " or "level=err" or "level=\"err" or "err]" or "\terr\t" or ": err: " or "level=fatal" or "level=\"fatal" or "fatal]" or "\tfatal\t" or ": fatal: " or "level=panic" or "level=\"panic" or "panic]" or "\tpanic\t" or ": panic: " or "level=crit" or "level=\"crit" or "crit]" or "\tcrit\t" or ": crit: " or "level=critical" or "level=\"critical" or "critical]" or "\tcritical\t" or ": critical: " or "level=alert" or "level=\"alert" or "alert]" or "\talert\t" or ": alert: " or "level=emerg" or "level=\"emerg" or "emerg]" or "\temerg\t" or ": emerg: " or ~"^[EF][0-9][0-9][0-9][0-9] " or "HTTP/1.0\" 5"* or "HTTP/1.1\" 5"* or "HTTP/2\" 5"* or "HTTP/2.0\" 5"*))) "error" as lv | format if (lv:"" (lv0:in(w,W,wrn,WRN,Wrn,warn,WARN,Warn,warning,WARNING,Warning,40) or (lv0:"" _msg:(contains_any(WARN,WARNING,WRN) or "level=warn" or "level=\"warn" or "warn]" or "\twarn\t" or ": warn: " or "level=WARN" or "level=\"WARN" or "WARN]" or "\tWARN\t" or ": WARN: " or "level=warning" or "level=\"warning" or "warning]" or "\twarning\t" or ": warning: " or ~"^[W][0-9][0-9][0-9][0-9] " or "HTTP/1.0\" 4"* or "HTTP/1.1\" 4"* or "HTTP/2\" 4"* or "HTTP/2.0\" 4"*)))) "warn" as lv | format if (lv:"" (lv0:in(i,I,inf,INF,Inf,info,INFO,Info,information,INFORMATION,Information,notice,NOTICE,Notice,30) or (lv0:"" _msg:(contains_any(INFO,INF,NOTICE) or "level=info" or "level=\"info" or "info]" or "\tinfo\t" or ": info: " or "level=INFO" or "level=\"INFO" or "INFO]" or "\tINFO\t" or ": INFO: " or "level=notice" or "level=\"notice" or "notice]" or "\tnotice\t" or ": notice: " or ~"^[I][0-9][0-9][0-9][0-9] " or "HTTP/1.0\" 1"* or "HTTP/1.0\" 2"* or "HTTP/1.0\" 3"* or "HTTP/1.1\" 1"* or "HTTP/1.1\" 2"* or "HTTP/1.1\" 3"* or "HTTP/2\" 1"* or "HTTP/2\" 2"* or "HTTP/2\" 3"* or "HTTP/2.0\" 1"* or "HTTP/2.0\" 2"* or "HTTP/2.0\" 3"*)))) "info" as lv | format if (lv:"" (lv0:in(d,D,dbg,DBG,Dbg,debug,DEBUG,Debug,trace,TRACE,Trace,trc,TRC,Trc,10,20) or (lv0:"" _msg:(contains_any(DEBUG,DBG,TRACE,TRC) or "level=debug" or "level=\"debug" or "debug]" or "\tdebug\t" or ": debug: " or "level=DEBUG" or "level=\"DEBUG" or "DEBUG]" or "\tDEBUG\t" or ": DEBUG: " or "level=trace" or "level=\"trace" or "trace]" or "\ttrace\t" or ": trace: ")))) "debug" as lv | format if (lv:"" _msg:contains_any(error,Error,failed,Failed,failure,Failure,exception,Exception,panic,Traceback)) "error" as lv | format if (lv:"") "other" as lv | format "<lv>" as level | delete lv, lv0, lv1'
+        constant: true
+  panels:
+    total:
+      kind: Panel
+      spec:
+        display:
+          name: 符合條件的 Log
+        plugin:
+          kind: StatChart
+          spec:
+            calculation: sum
+            format:
+              unit: decimal
+              shortValues: true
+            thresholds:
+              defaultColor: "#3B82F6"
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: VictoriaLogsTimeSeriesQuery
+                spec:
+                  query: 'kubernetes.pod_namespace:~"^($namespace)$" kubernetes.pod_name:~"^($pod)$" kubernetes.container_name:~"^($container)$" (_msg:~`(?i)$search` or level:~`(?i)$search` or err:~`(?i)$search` or error:~`(?i)$search` or message:~`(?i)$search`) (* $filter) | format `$exclude` as ex | filter (ex:"" or !_msg:~`(?i)$exclude`) | delete ex $normalize | filter level:~"^($level)$" | stats count() logs'
+    error:
+      kind: Panel
+      spec:
+        display:
+          name: Error
+        plugin:
+          kind: StatChart
+          spec:
+            calculation: sum
+            format:
+              unit: decimal
+              shortValues: true
+            thresholds:
+              defaultColor: "#E5484D"
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: VictoriaLogsTimeSeriesQuery
+                spec:
+                  query: 'kubernetes.pod_namespace:~"^($namespace)$" kubernetes.pod_name:~"^($pod)$" kubernetes.container_name:~"^($container)$" (_msg:~`(?i)$search` or level:~`(?i)$search` or err:~`(?i)$search` or error:~`(?i)$search` or message:~`(?i)$search`) (* $filter) | format `$exclude` as ex | filter (ex:"" or !_msg:~`(?i)$exclude`) | delete ex $normalize | filter level:~"^($level)$" | filter level:=error | stats count() error'
+    warn:
+      kind: Panel
+      spec:
+        display:
+          name: Warn
+        plugin:
+          kind: StatChart
+          spec:
+            calculation: sum
+            format:
+              unit: decimal
+              shortValues: true
+            thresholds:
+              defaultColor: "#F59E0B"
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: VictoriaLogsTimeSeriesQuery
+                spec:
+                  query: 'kubernetes.pod_namespace:~"^($namespace)$" kubernetes.pod_name:~"^($pod)$" kubernetes.container_name:~"^($container)$" (_msg:~`(?i)$search` or level:~`(?i)$search` or err:~`(?i)$search` or error:~`(?i)$search` or message:~`(?i)$search`) (* $filter) | format `$exclude` as ex | filter (ex:"" or !_msg:~`(?i)$exclude`) | delete ex $normalize | filter level:~"^($level)$" | filter level:=warn | stats count() warn'
+    other:
+      kind: Panel
+      spec:
+        display:
+          name: 未判定等級
+        plugin:
+          kind: StatChart
+          spec:
+            calculation: sum
+            format:
+              unit: decimal
+              shortValues: true
+            thresholds:
+              defaultColor: "#8B8D98"
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: VictoriaLogsTimeSeriesQuery
+                spec:
+                  query: 'kubernetes.pod_namespace:~"^($namespace)$" kubernetes.pod_name:~"^($pod)$" kubernetes.container_name:~"^($container)$" (_msg:~`(?i)$search` or level:~`(?i)$search` or err:~`(?i)$search` or error:~`(?i)$search` or message:~`(?i)$search`) (* $filter) | format `$exclude` as ex | filter (ex:"" or !_msg:~`(?i)$exclude`) | delete ex $normalize | filter level:~"^($level)$" | filter level:=other | stats count() other'
+    byLevel:
+      kind: Panel
+      spec:
+        display:
+          name: Log 數量（依等級）
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend:
+              position: bottom
+            visual:
+              display: bar
+              stack: all
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: VictoriaLogsTimeSeriesQuery
+                spec:
+                  query: 'kubernetes.pod_namespace:~"^($namespace)$" kubernetes.pod_name:~"^($pod)$" kubernetes.container_name:~"^($container)$" (_msg:~`(?i)$search` or level:~`(?i)$search` or err:~`(?i)$search` or error:~`(?i)$search` or message:~`(?i)$search`) (* $filter) | format `$exclude` as ex | filter (ex:"" or !_msg:~`(?i)$exclude`) | delete ex $normalize | filter level:~"^($level)$" | stats by (level) count() logs'
+    problems:
+      kind: Panel
+      spec:
+        display:
+          name: Error / Warn 來源（依 Container）
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend:
+              position: bottom
+            visual:
+              display: bar
+              stack: all
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: VictoriaLogsTimeSeriesQuery
+                spec:
+                  query: 'kubernetes.pod_namespace:~"^($namespace)$" kubernetes.pod_name:~"^($pod)$" kubernetes.container_name:~"^($container)$" (_msg:~`(?i)$search` or level:~`(?i)$search` or err:~`(?i)$search` or error:~`(?i)$search` or message:~`(?i)$search`) (* $filter) | format `$exclude` as ex | filter (ex:"" or !_msg:~`(?i)$exclude`) | delete ex $normalize | filter level:~"^($level)$" | filter level:in(error,warn) | stats by (kubernetes.container_name, level) count() logs'
+    logs:
+      kind: Panel
+      spec:
+        display:
+          name: Log 內容
+        plugin:
+          kind: LogsTable
+          spec:
+            showTime: true
+            allowWrap: true
+            enableDetails: true
+        queries:
+          - kind: LogQuery
+            spec:
+              plugin:
+                kind: VictoriaLogsLogQuery
+                spec:
+                  query: 'kubernetes.pod_namespace:~"^($namespace)$" kubernetes.pod_name:~"^($pod)$" kubernetes.container_name:~"^($container)$" (_msg:~`(?i)$search` or level:~`(?i)$search` or err:~`(?i)$search` or error:~`(?i)$search` or message:~`(?i)$search`) (* $filter) | format `$exclude` as ex | filter (ex:"" or !_msg:~`(?i)$exclude`) | delete ex $normalize | filter level:~"^($level)$"'
+  layouts:
+    - kind: Grid
+      spec:
+        display:
+          title: 總覽
+        items:
+          - { x: 0, y: 0, width: 6, height: 4, content: { $ref: "#/spec/panels/total" } }
+          - { x: 6, y: 0, width: 6, height: 4, content: { $ref: "#/spec/panels/error" } }
+          - { x: 12, y: 0, width: 6, height: 4, content: { $ref: "#/spec/panels/warn" } }
+          - { x: 18, y: 0, width: 6, height: 4, content: { $ref: "#/spec/panels/other" } }
+          - { x: 0, y: 4, width: 12, height: 8, content: { $ref: "#/spec/panels/byLevel" } }
+          - { x: 12, y: 4, width: 12, height: 8, content: { $ref: "#/spec/panels/problems" } }
+    - kind: Grid
+      spec:
+        display:
+          title: Log 內容
+        items:
+          - { x: 0, y: 0, width: 24, height: 16, content: { $ref: "#/spec/panels/logs" } }

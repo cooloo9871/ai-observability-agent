@@ -1,0 +1,180 @@
+# kubernetes-mixin 的 recording rule：把容器 CPU、記憶體、requests、limits 與 workload 對應關係先算好，Perses 的社群面板直接查結果。
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: kubernetes-mixin-recording
+  namespace: monitoring
+spec:
+  groups:
+    # ---------- CPU / 記憶體 by pod/container ----------
+    - name: k8s.rules.container_cpu_mem
+      interval: 30s
+      rules:
+        - record: node_namespace_pod_container:container_cpu_usage_seconds_total:sum_rate5m
+          expr: |
+            sum by (cluster, namespace, pod, container) (
+              rate(container_cpu_usage_seconds_total{job="cadvisor", image!=""}[5m])
+            ) * on (cluster, namespace, pod) group_left(node) topk by (cluster, namespace, pod) (
+              1, max by (cluster, namespace, pod, node) (kube_pod_info{node!=""})
+            )
+        - record: node_namespace_pod_container:container_memory_working_set_bytes
+          expr: |
+            container_memory_working_set_bytes{job="cadvisor", image!=""}
+            * on (cluster, namespace, pod) group_left(node) topk by (cluster, namespace, pod) (
+              1, max by (cluster, namespace, pod, node) (kube_pod_info{node!=""})
+            )
+        - record: node_namespace_pod_container:container_memory_rss
+          expr: |
+            container_memory_rss{job="cadvisor", image!=""}
+            * on (cluster, namespace, pod) group_left(node) topk by (cluster, namespace, pod) (
+              1, max by (cluster, namespace, pod, node) (kube_pod_info{node!=""})
+            )
+        - record: node_namespace_pod_container:container_memory_cache
+          expr: |
+            container_memory_cache{job="cadvisor", image!=""}
+            * on (cluster, namespace, pod) group_left(node) topk by (cluster, namespace, pod) (
+              1, max by (cluster, namespace, pod, node) (kube_pod_info{node!=""})
+            )
+        - record: node_namespace_pod_container:container_memory_swap
+          expr: |
+            container_memory_swap{job="cadvisor", image!=""}
+            * on (cluster, namespace, pod) group_left(node) topk by (cluster, namespace, pod) (
+              1, max by (cluster, namespace, pod, node) (kube_pod_info{node!=""})
+            )
+
+    # ---------- resource requests / limits (cpu, memory) ----------
+    - name: k8s.rules.container_resource
+      interval: 30s
+      rules:
+        - record: cluster:namespace:pod_cpu:active:kube_pod_container_resource_requests
+          expr: |
+            kube_pod_container_resource_requests{resource="cpu", job="kube-state-metrics"}
+            * on (namespace, pod, cluster) group_left() max by (namespace, pod, cluster) (
+              (kube_pod_status_phase{phase=~"Pending|Running"} == 1)
+            )
+        - record: namespace_cpu:kube_pod_container_resource_requests:sum
+          expr: |
+            sum by (namespace, cluster) (
+              sum by (namespace, pod, cluster) (
+                max by (namespace, pod, container, cluster) (
+                  kube_pod_container_resource_requests{resource="cpu", job="kube-state-metrics"}
+                ) * on (namespace, pod, cluster) group_left() max by (namespace, pod, cluster) (
+                  kube_pod_status_phase{phase=~"Pending|Running"} == 1
+                )
+              )
+            )
+        - record: cluster:namespace:pod_cpu:active:kube_pod_container_resource_limits
+          expr: |
+            kube_pod_container_resource_limits{resource="cpu", job="kube-state-metrics"}
+            * on (namespace, pod, cluster) group_left() max by (namespace, pod, cluster) (
+              (kube_pod_status_phase{phase=~"Pending|Running"} == 1)
+            )
+        - record: namespace_cpu:kube_pod_container_resource_limits:sum
+          expr: |
+            sum by (namespace, cluster) (
+              sum by (namespace, pod, cluster) (
+                max by (namespace, pod, container, cluster) (
+                  kube_pod_container_resource_limits{resource="cpu", job="kube-state-metrics"}
+                ) * on (namespace, pod, cluster) group_left() max by (namespace, pod, cluster) (
+                  kube_pod_status_phase{phase=~"Pending|Running"} == 1
+                )
+              )
+            )
+        - record: cluster:namespace:pod_memory:active:kube_pod_container_resource_requests
+          expr: |
+            kube_pod_container_resource_requests{resource="memory", job="kube-state-metrics"}
+            * on (namespace, pod, cluster) group_left() max by (namespace, pod, cluster) (
+              (kube_pod_status_phase{phase=~"Pending|Running"} == 1)
+            )
+        - record: namespace_memory:kube_pod_container_resource_requests:sum
+          expr: |
+            sum by (namespace, cluster) (
+              sum by (namespace, pod, cluster) (
+                max by (namespace, pod, container, cluster) (
+                  kube_pod_container_resource_requests{resource="memory", job="kube-state-metrics"}
+                ) * on (namespace, pod, cluster) group_left() max by (namespace, pod, cluster) (
+                  kube_pod_status_phase{phase=~"Pending|Running"} == 1
+                )
+              )
+            )
+        - record: cluster:namespace:pod_memory:active:kube_pod_container_resource_limits
+          expr: |
+            kube_pod_container_resource_limits{resource="memory", job="kube-state-metrics"}
+            * on (namespace, pod, cluster) group_left() max by (namespace, pod, cluster) (
+              (kube_pod_status_phase{phase=~"Pending|Running"} == 1)
+            )
+        - record: namespace_memory:kube_pod_container_resource_limits:sum
+          expr: |
+            sum by (namespace, cluster) (
+              sum by (namespace, pod, cluster) (
+                max by (namespace, pod, container, cluster) (
+                  kube_pod_container_resource_limits{resource="memory", job="kube-state-metrics"}
+                ) * on (namespace, pod, cluster) group_left() max by (namespace, pod, cluster) (
+                  kube_pod_status_phase{phase=~"Pending|Running"} == 1
+                )
+              )
+            )
+
+    # ---------- workload <-> pod 對應（所有 workload 面板靠這個）----------
+    - name: k8s.rules.pod_owner
+      interval: 30s
+      rules:
+        - record: namespace_workload_pod:kube_pod_owner:relabel
+          expr: |
+            max by (cluster, namespace, workload, pod) (
+              label_replace(
+                label_replace(
+                  kube_pod_owner{job="kube-state-metrics", owner_kind="ReplicaSet"},
+                  "replicaset", "$1", "owner_name", "(.*)"
+                ) * on (cluster, replicaset, namespace) group_left(owner_name)
+                topk by (cluster, replicaset, namespace) (
+                  1, max by (cluster, replicaset, namespace, owner_name) (
+                    kube_replicaset_owner{job="kube-state-metrics"}
+                  )
+                ),
+                "workload", "$1", "owner_name", "(.*)"
+              )
+            )
+          labels:
+            workload_type: deployment
+        - record: namespace_workload_pod:kube_pod_owner:relabel
+          expr: |
+            max by (cluster, namespace, workload, pod) (
+              label_replace(
+                kube_pod_owner{job="kube-state-metrics", owner_kind="DaemonSet"},
+                "workload", "$1", "owner_name", "(.*)"
+              )
+            )
+          labels:
+            workload_type: daemonset
+        - record: namespace_workload_pod:kube_pod_owner:relabel
+          expr: |
+            max by (cluster, namespace, workload, pod) (
+              label_replace(
+                kube_pod_owner{job="kube-state-metrics", owner_kind="StatefulSet"},
+                "workload", "$1", "owner_name", "(.*)"
+              )
+            )
+          labels:
+            workload_type: statefulset
+
+    # ---------- node 層級 ----------
+    - name: node.rules
+      interval: 30s
+      rules:
+        - record: ":node_memory_MemAvailable_bytes:sum"
+          expr: |
+            sum by (instance, cluster) (
+              (node_memory_MemAvailable_bytes{job="node-exporter"} or
+               (node_memory_Buffers_bytes{job="node-exporter"}
+                + node_memory_Cached_bytes{job="node-exporter"}
+                + node_memory_MemFree_bytes{job="node-exporter"}
+                + node_memory_Slab_bytes{job="node-exporter"}))
+            )
+        - record: cluster:node_cpu:ratio_rate5m
+          expr: |
+            sum by (cluster) (
+              rate(node_cpu_seconds_total{job="node-exporter", mode!="idle", mode!="iowait", mode!="steal"}[5m])
+            ) / count by (cluster) (
+              sum by (cluster, instance, cpu) (node_cpu_seconds_total{job="node-exporter"})
+            )

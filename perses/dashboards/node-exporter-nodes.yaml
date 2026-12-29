@@ -1,0 +1,383 @@
+# Source: https://github.com/perses/community-dashboards (commit b9cc334017225d1752e0153539703539d92b3487), examples/dashboards/perses/node-exporter/node-exporter-nodes.yaml
+# Copyright The Perses Authors. Licensed under the Apache License, Version 2.0; see LICENSE in this directory.
+# Modified for this project: project changed from perses-dev to demo; job="node" changed to job="node-exporter"; server-generated metadata (createdAt, updatedAt, version) removed; YAML re-serialised.
+kind: Dashboard
+metadata:
+  name: node-exporter-nodes
+  project: demo
+spec:
+  display:
+    name: Node Exporter / Nodes
+  variables:
+  - kind: ListVariable
+    spec:
+      display:
+        name: instance
+      allowAllValue: true
+      allowMultiple: false
+      plugin:
+        kind: PrometheusLabelValuesVariable
+        spec:
+          datasource:
+            kind: PrometheusDatasource
+            name: prometheus-datasource
+          labelName: instance
+          matchers:
+          - node_uname_info{job="node-exporter",sysname!="Darwin"}
+      name: instance
+  panels:
+    '0_0':
+      kind: Panel
+      spec:
+        display:
+          name: CPU Usage
+          description: Shows CPU utilization percentage across cluster nodes
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend:
+              mode: table
+              position: bottom
+              values:
+              - last
+            yAxis:
+              format:
+                unit: percent-decimal
+        queries:
+        - kind: TimeSeriesQuery
+          spec:
+            plugin:
+              kind: PrometheusTimeSeriesQuery
+              spec:
+                datasource:
+                  kind: PrometheusDatasource
+                  name: prometheus-datasource
+                query: "    1\n  -\n    sum without (mode) (\n      rate(\n        node_cpu_seconds_total{instance=~\"$instance\",job=\"node-exporter\",mode=~\"idle|iowait|steal\"}[$__rate_interval]\n      )\n    )\n/ ignoring (cpu) group_left ()\n  count without (cpu, mode) (node_cpu_seconds_total{instance=~\"$instance\",job=\"node-exporter\",mode=\"idle\"})"
+                seriesNameFormat: '{{device}} - CPU - Usage'
+    '0_1':
+      kind: Panel
+      spec:
+        display:
+          name: CPU Usage
+          description: Shows CPU utilization metrics
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend:
+              mode: table
+              position: bottom
+              values:
+              - last
+        queries:
+        - kind: TimeSeriesQuery
+          spec:
+            plugin:
+              kind: PrometheusTimeSeriesQuery
+              spec:
+                datasource:
+                  kind: PrometheusDatasource
+                  name: prometheus-datasource
+                query: node_load1{instance=~"$instance",job="node-exporter"}
+                seriesNameFormat: CPU - 1m Average
+        - kind: TimeSeriesQuery
+          spec:
+            plugin:
+              kind: PrometheusTimeSeriesQuery
+              spec:
+                datasource:
+                  kind: PrometheusDatasource
+                  name: prometheus-datasource
+                query: node_load5{instance=~"$instance",job="node-exporter"}
+                seriesNameFormat: CPU - 5m Average
+        - kind: TimeSeriesQuery
+          spec:
+            plugin:
+              kind: PrometheusTimeSeriesQuery
+              spec:
+                datasource:
+                  kind: PrometheusDatasource
+                  name: prometheus-datasource
+                query: node_load15{instance=~"$instance",job="node-exporter"}
+                seriesNameFormat: CPU - 15m Average
+        - kind: TimeSeriesQuery
+          spec:
+            plugin:
+              kind: PrometheusTimeSeriesQuery
+              spec:
+                datasource:
+                  kind: PrometheusDatasource
+                  name: prometheus-datasource
+                query: count(node_cpu_seconds_total{instance=~"$instance",job="node-exporter",mode="idle"})
+                seriesNameFormat: CPU - Logical Cores
+    '1_0':
+      kind: Panel
+      spec:
+        display:
+          name: Memory Usage
+          description: Shows memory utilization metrics
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend:
+              mode: table
+              position: bottom
+              values:
+              - last
+            yAxis:
+              format:
+                shortValues: true
+                unit: bytes
+        queries:
+        - kind: TimeSeriesQuery
+          spec:
+            plugin:
+              kind: PrometheusTimeSeriesQuery
+              spec:
+                datasource:
+                  kind: PrometheusDatasource
+                  name: prometheus-datasource
+                query: node_memory_Buffers_bytes{instance=~"$instance",job="node-exporter"}
+                seriesNameFormat: Memory - Buffers
+        - kind: TimeSeriesQuery
+          spec:
+            plugin:
+              kind: PrometheusTimeSeriesQuery
+              spec:
+                datasource:
+                  kind: PrometheusDatasource
+                  name: prometheus-datasource
+                query: node_memory_Cached_bytes{instance=~"$instance",job="node-exporter"}
+                seriesNameFormat: Memory - Cached
+        - kind: TimeSeriesQuery
+          spec:
+            plugin:
+              kind: PrometheusTimeSeriesQuery
+              spec:
+                datasource:
+                  kind: PrometheusDatasource
+                  name: prometheus-datasource
+                query: node_memory_MemFree_bytes{instance=~"$instance",job="node-exporter"}
+                seriesNameFormat: Memory - Free
+    '1_1':
+      kind: Panel
+      spec:
+        display:
+          name: Memory Usage
+          description: Shows memory utilization across nodes
+        plugin:
+          kind: GaugeChart
+          spec:
+            calculation: last
+            format:
+              unit: percent
+            thresholds:
+              defaultColor: green
+              mode: absolute
+              steps:
+              - color: orange
+                value: 80
+              - color: red
+                value: 90
+        queries:
+        - kind: TimeSeriesQuery
+          spec:
+            plugin:
+              kind: PrometheusTimeSeriesQuery
+              spec:
+                datasource:
+                  kind: PrometheusDatasource
+                  name: prometheus-datasource
+                query: "  100\n-\n    avg(node_memory_MemAvailable_bytes{instance=~\"$instance\",job=\"node-exporter\"})\n  /\n    avg(node_memory_MemTotal_bytes{instance=~\"$instance\",job=\"node-exporter\"}) * 100"
+                seriesNameFormat: Memory - Usage
+    '2_0':
+      kind: Panel
+      spec:
+        display:
+          name: Disk I/O Bytes
+          description: Shows disk I/O metrics in bytes
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend:
+              mode: table
+              position: bottom
+              values:
+              - last
+            yAxis:
+              format:
+                unit: bytes
+        queries:
+        - kind: TimeSeriesQuery
+          spec:
+            plugin:
+              kind: PrometheusTimeSeriesQuery
+              spec:
+                datasource:
+                  kind: PrometheusDatasource
+                  name: prometheus-datasource
+                query: rate(node_disk_read_bytes_total{device!="",instance=~"$instance",job="node-exporter"}[$__rate_interval])
+                seriesNameFormat: '{{device}} - Disk - Usage'
+        - kind: TimeSeriesQuery
+          spec:
+            plugin:
+              kind: PrometheusTimeSeriesQuery
+              spec:
+                datasource:
+                  kind: PrometheusDatasource
+                  name: prometheus-datasource
+                query: rate(node_disk_io_time_seconds_total{device!="",instance=~"$instance",job="node-exporter"}[$__rate_interval])
+                seriesNameFormat: '{{device}} - Disk - Written'
+    '2_1':
+      kind: Panel
+      spec:
+        display:
+          name: Disk I/O Seconds
+          description: Shows disk I/O duration metrics
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend:
+              mode: table
+              position: bottom
+              values:
+              - last
+            yAxis:
+              format:
+                unit: seconds
+        queries:
+        - kind: TimeSeriesQuery
+          spec:
+            plugin:
+              kind: PrometheusTimeSeriesQuery
+              spec:
+                datasource:
+                  kind: PrometheusDatasource
+                  name: prometheus-datasource
+                query: rate(node_disk_io_time_seconds_total{device!="",instance=~"$instance",job="node-exporter"}[$__rate_interval])
+                seriesNameFormat: '{{device}} - Disk - IO Time'
+    '3_0':
+      kind: Panel
+      spec:
+        display:
+          name: Network Received
+          description: Shows network received bytes metrics
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend:
+              mode: table
+              position: bottom
+              values:
+              - last
+            yAxis:
+              format:
+                unit: bytes/sec
+        queries:
+        - kind: TimeSeriesQuery
+          spec:
+            plugin:
+              kind: PrometheusTimeSeriesQuery
+              spec:
+                datasource:
+                  kind: PrometheusDatasource
+                  name: prometheus-datasource
+                query: "rate(\n  node_network_receive_bytes_total{device!=\"lo\",instance=~\"$instance\",job=\"node-exporter\"}[$__rate_interval]\n)"
+                seriesNameFormat: '{{device}} - Network - Received'
+    '3_1':
+      kind: Panel
+      spec:
+        display:
+          name: Network Transmitted
+          description: Shows network transmitted bytes metrics
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend:
+              mode: table
+              position: bottom
+              values:
+              - last
+            yAxis:
+              format:
+                unit: bytes/sec
+        queries:
+        - kind: TimeSeriesQuery
+          spec:
+            plugin:
+              kind: PrometheusTimeSeriesQuery
+              spec:
+                datasource:
+                  kind: PrometheusDatasource
+                  name: prometheus-datasource
+                query: "rate(\n  node_network_receive_bytes_total{device!=\"lo\",instance=~\"$instance\",job=\"node-exporter\"}[$__rate_interval]\n)"
+                seriesNameFormat: '{{device}} - Network - Transmitted'
+  layouts:
+  - kind: Grid
+    spec:
+      display:
+        title: CPU
+      items:
+      - x: 0
+        y: 0
+        width: 12
+        height: 8
+        content:
+          $ref: '#/spec/panels/0_0'
+      - x: 12
+        y: 0
+        width: 12
+        height: 8
+        content:
+          $ref: '#/spec/panels/0_1'
+  - kind: Grid
+    spec:
+      display:
+        title: Memory
+      items:
+      - x: 0
+        y: 0
+        width: 12
+        height: 8
+        content:
+          $ref: '#/spec/panels/1_0'
+      - x: 12
+        y: 0
+        width: 12
+        height: 8
+        content:
+          $ref: '#/spec/panels/1_1'
+  - kind: Grid
+    spec:
+      display:
+        title: Disk
+      items:
+      - x: 0
+        y: 0
+        width: 12
+        height: 8
+        content:
+          $ref: '#/spec/panels/2_0'
+      - x: 12
+        y: 0
+        width: 12
+        height: 8
+        content:
+          $ref: '#/spec/panels/2_1'
+  - kind: Grid
+    spec:
+      display:
+        title: Network
+      items:
+      - x: 0
+        y: 0
+        width: 12
+        height: 8
+        content:
+          $ref: '#/spec/panels/3_0'
+      - x: 12
+        y: 0
+        width: 12
+        height: 8
+        content:
+          $ref: '#/spec/panels/3_1'
+  duration: 1h

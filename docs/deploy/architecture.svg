@@ -1,0 +1,146 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1620" height="1010" viewBox="0 0 1620 1010" font-family="'Noto Sans TC','PingFang TC','Microsoft JhengHei','WenQuanYi Zen Hei',sans-serif">
+<defs>
+  <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#777"/></marker>
+  <marker id="arrd" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8a8a8a"/></marker>
+  <marker id="arrr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#c0392b"/></marker>
+</defs>
+<rect width="1620" height="1010" fill="#ffffff"/>
+<rect x="14" y="14" width="1262" height="786" rx="22" fill="#ffffff" stroke="#d9d9d9" stroke-width="2.5"/>
+<text x="40" y="52" font-size="22" fill="#666">Kubernetes 叢集</text>
+<rect x="1312" y="150" width="290" height="450" rx="18" fill="none" stroke="#cfcfcf" stroke-width="2" stroke-dasharray="7 6"/>
+<text x="1336" y="186" font-size="20" fill="#777">叢集外</text>
+<rect x="70" y="92" width="235" height="46" rx="9" fill="#ffffff" stroke="#9aa0a6" stroke-width="2"/>
+<text x="187.5" y="121.84" font-size="19" text-anchor="middle" fill="#1f1f1f">kube-state-metrics</text>
+<path d="M305,115.0 L330,115.0" fill="none" stroke="#777" stroke-width="2" stroke-linejoin="round"/>
+<rect x="70" y="148" width="235" height="46" rx="9" fill="#ffffff" stroke="#9aa0a6" stroke-width="2"/>
+<text x="187.5" y="177.84" font-size="19" text-anchor="middle" fill="#1f1f1f">node-exporter</text>
+<path d="M305,171.0 L330,171.0" fill="none" stroke="#777" stroke-width="2" stroke-linejoin="round"/>
+<rect x="70" y="204" width="235" height="46" rx="9" fill="#f1f1f1" stroke="#b5b5b5" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text x="187.5" y="233.84" font-size="19" text-anchor="middle" fill="#666">kubelet</text>
+<path d="M305,227.0 L330,227.0" fill="none" stroke="#777" stroke-width="2" stroke-linejoin="round"/>
+<rect x="70" y="260" width="235" height="46" rx="9" fill="#f1f1f1" stroke="#b5b5b5" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text x="187.5" y="289.84" font-size="19" text-anchor="middle" fill="#666">control plane 元件</text>
+<path d="M305,283.0 L330,283.0" fill="none" stroke="#777" stroke-width="2" stroke-linejoin="round"/>
+<rect x="70" y="316" width="235" height="46" rx="9" fill="#eef6f3" stroke="#2e8b6e" stroke-width="2.5"/>
+<text x="187.5" y="345.84" font-size="19" text-anchor="middle" fill="#1f1f1f">ai-agent 的 /metrics</text>
+<path d="M305,344.0 L330,344.0" fill="none" stroke="#777" stroke-width="2" stroke-linejoin="round"/>
+<rect x="70" y="384" width="235" height="56" rx="9" fill="#eef6f3" stroke="#2e8b6e" stroke-width="2.5"/>
+<text x="187.5" y="418.84" font-size="19" text-anchor="middle" fill="#1f1f1f">Node Problem Detector</text>
+<path d="M305,412.0 L330,412.0" fill="none" stroke="#777" stroke-width="2" stroke-linejoin="round"/>
+<path d="M330,115 L330,412" fill="none" stroke="#777" stroke-width="2" stroke-linejoin="round"/>
+<rect x="70" y="540" width="235" height="60" rx="9" fill="#f1f1f1" stroke="#b5b5b5" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text x="187.5" y="576.84" font-size="19" text-anchor="middle" fill="#666">容器 log、kernel log</text>
+<rect x="372" y="262" width="170" height="60" rx="9" fill="#ffffff" stroke="#9aa0a6" stroke-width="2"/>
+<text x="457.0" y="299.56" font-size="21" text-anchor="middle" fill="#1f1f1f">VMAgent</text>
+<rect x="372" y="540" width="170" height="60" rx="9" fill="#ffffff" stroke="#9aa0a6" stroke-width="2"/>
+<text x="457.0" y="577.56" font-size="21" text-anchor="middle" fill="#1f1f1f">VLAgent</text>
+<rect x="372" y="672" width="170" height="64" rx="9" fill="#ffffff" stroke="#9aa0a6" stroke-width="2"/>
+<text x="457.0" y="711.56" font-size="21" text-anchor="middle" fill="#1f1f1f">Perses</text>
+<rect x="350" y="52" width="262" height="92" rx="9" fill="#ffffff" stroke="#9aa0a6" stroke-width="2"/>
+<text x="481" y="84" font-size="19" text-anchor="middle" fill="#1f1f1f">VictoriaMetrics Operator</text>
+<text x="481" y="108" font-size="14" text-anchor="middle" fill="#666">建立並管理所有 VM*、VL* 的 Pod</text>
+<text x="481" y="128" font-size="14" text-anchor="middle" fill="#666">不在資料流內</text>
+<rect x="640" y="62" width="240" height="60" rx="9" fill="#ffffff" stroke="#9aa0a6" stroke-width="2"/>
+<text x="760.0" y="99.56" font-size="21" text-anchor="middle" fill="#1f1f1f">VMAlertmanager</text>
+<rect x="640" y="166" width="240" height="60" rx="9" fill="#eef6f3" stroke="#2e8b6e" stroke-width="2.5"/>
+<text x="760.0" y="203.56" font-size="21" text-anchor="middle" fill="#1f1f1f">vmalert</text>
+<path d="M640,266 a120.0,11 0 0 1 240,0 v52 a120.0,11 0 0 1 -240,0 z" fill="#ffffff" stroke="#9aa0a6" stroke-width="2"/>
+<path d="M640,266 a120.0,11 0 0 0 240,0" fill="none" stroke="#9aa0a6" stroke-width="2"/>
+<text x="760.0" y="305.0" font-size="22" text-anchor="middle" fill="#1f1f1f">VMSingle</text>
+<rect x="640" y="420" width="240" height="60" rx="9" fill="#eef6f3" stroke="#2e8b6e" stroke-width="2.5"/>
+<text x="760.0" y="457.56" font-size="21" text-anchor="middle" fill="#1f1f1f">vmalert-logs</text>
+<path d="M640,544 a120.0,11 0 0 1 240,0 v52 a120.0,11 0 0 1 -240,0 z" fill="#ffffff" stroke="#9aa0a6" stroke-width="2"/>
+<path d="M640,544 a120.0,11 0 0 0 240,0" fill="none" stroke="#9aa0a6" stroke-width="2"/>
+<text x="760.0" y="583.0" font-size="22" text-anchor="middle" fill="#1f1f1f">VLSingle</text>
+<rect x="640" y="672" width="240" height="64" rx="9" fill="#eef6f3" stroke="#2e8b6e" stroke-width="2.5"/>
+<text x="760.0" y="711.56" font-size="21" text-anchor="middle" fill="#1f1f1f">k8s-state-collector</text>
+<rect x="985" y="190" width="250" height="410" rx="16" fill="#e3f1ea" stroke="#2e8b6e" stroke-width="3"/>
+<path d="M1110.0,308 l7,18 l18,7 l-18,7 l-7,18 l-7,-18 l-18,-7 l18,-7 z" fill="#2e8b6e"/>
+<text x="1110.0" y="415" font-size="30" text-anchor="middle" fill="#1f1f1f">ai-agent</text>
+<rect x="1007" y="452" width="98" height="38" rx="19" fill="#fff" stroke="#a9d3c3" stroke-width="1.5"/>
+<text x="1056" y="477" font-size="16" text-anchor="middle" fill="#333">ConfigMap</text>
+<rect x="1115" y="452" width="98" height="38" rx="19" fill="#fff" stroke="#a9d3c3" stroke-width="1.5"/>
+<text x="1164" y="477" font-size="16" text-anchor="middle" fill="#333">Secret</text>
+<text x="1110.0" y="535" font-size="15" text-anchor="middle" fill="#3d6f5e">每小時主動巡檢一次</text>
+<rect x="985" y="672" width="250" height="64" rx="9" fill="#f1f1f1" stroke="#b5b5b5" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text x="1110.0" y="711.56" font-size="21" text-anchor="middle" fill="#666">K8s API</text>
+<rect x="1340" y="232" width="235" height="60" rx="9" fill="#f1f1f1" stroke="#b5b5b5" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text x="1457.5" y="269.56" font-size="21" text-anchor="middle" fill="#666">Gmail SMTP</text>
+<rect x="1340" y="352" width="235" height="60" rx="9" fill="#f1f1f1" stroke="#b5b5b5" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text x="1457.5" y="389.56" font-size="21" text-anchor="middle" fill="#666">信箱</text>
+<rect x="1340" y="492" width="235" height="60" rx="9" fill="#f1f1f1" stroke="#b5b5b5" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text x="1457.5" y="529.56" font-size="21" text-anchor="middle" fill="#666">LLM API</text>
+<path d="M330,292 L372,292" fill="none" stroke="#777" stroke-width="2" marker-end="url(#arr)" stroke-linejoin="round"/>
+<path d="M542,292 L640,292" fill="none" stroke="#777" stroke-width="2" marker-end="url(#arr)" stroke-linejoin="round"/>
+<circle cx="574" cy="292" r="15" fill="#141414"/>
+<text x="574" y="298.5" font-size="17" font-weight="700" text-anchor="middle" fill="#fff">1</text>
+<path d="M305,562 L372,562" fill="none" stroke="#777" stroke-width="2" marker-end="url(#arr)" stroke-linejoin="round"/>
+<path d="M542,562 L640,562" fill="none" stroke="#777" stroke-width="2" marker-end="url(#arr)" stroke-linejoin="round"/>
+<circle cx="574" cy="562" r="15" fill="#141414"/>
+<text x="574" y="568.5" font-size="17" font-weight="700" text-anchor="middle" fill="#fff">2</text>
+<path d="M985,704 L880,704" fill="none" stroke="#777" stroke-width="2" marker-end="url(#arr)" stroke-linejoin="round"/>
+<text x="932" y="692" font-size="15" text-anchor="middle" fill="#555" stroke="#fff" stroke-width="5" paint-order="stroke" stroke-linejoin="round">get、list</text>
+<path d="M760.0,672 L760.0,609" fill="none" stroke="#777" stroke-width="2" marker-end="url(#arr)" stroke-linejoin="round"/>
+<circle cx="794.0" cy="641" r="15" fill="#141414"/>
+<text x="794.0" y="647.5" font-size="17" font-weight="700" text-anchor="middle" fill="#fff">3</text>
+<path d="M760.0,533 L760.0,482" fill="none" stroke="#777" stroke-width="2" marker-end="url(#arr)" stroke-linejoin="round"/>
+<circle cx="794.0" cy="508" r="15" fill="#141414"/>
+<text x="794.0" y="514.5" font-size="17" font-weight="700" text-anchor="middle" fill="#fff">4</text>
+<path d="M760.0,420 L760.0,331" fill="none" stroke="#777" stroke-width="2" marker-end="url(#arr)" stroke-linejoin="round"/>
+<text x="774.0" y="381" font-size="15" text-anchor="start" fill="#555" stroke="#fff" stroke-width="5" paint-order="stroke" stroke-linejoin="round">寫回 error log 筆數</text>
+<path d="M718,258 L718,228" fill="none" stroke="#777" stroke-width="2" marker-end="url(#arr)" stroke-linejoin="round"/>
+<path d="M802,226 L802,256" fill="none" stroke="#777" stroke-width="2" marker-end="url(#arr)" stroke-linejoin="round"/>
+<text x="708" y="247" font-size="14" text-anchor="end" fill="#555" stroke="#fff" stroke-width="5" paint-order="stroke" stroke-linejoin="round">查詢</text>
+<text x="812" y="247" font-size="14" text-anchor="start" fill="#555" stroke="#fff" stroke-width="5" paint-order="stroke" stroke-linejoin="round">寫回</text>
+<circle cx="614" cy="196" r="15" fill="#141414"/>
+<text x="614" y="202.5" font-size="17" font-weight="700" text-anchor="middle" fill="#fff">5</text>
+<path d="M760.0,166 L760.0,124" fill="none" stroke="#777" stroke-width="2" marker-end="url(#arr)" stroke-linejoin="round"/>
+<text x="774.0" y="150" font-size="15" text-anchor="start" fill="#555" stroke="#fff" stroke-width="5" paint-order="stroke" stroke-linejoin="round">告警</text>
+<path d="M880,104 L1110.0,104 L1110.0,188" fill="none" stroke="#777" stroke-width="2" marker-end="url(#arr)" stroke-linejoin="round"/>
+<circle cx="1110.0" cy="148" r="15" fill="#141414"/>
+<text x="1110.0" y="154.5" font-size="17" font-weight="700" text-anchor="middle" fill="#fff">6</text>
+<text x="990" y="126" font-size="15" text-anchor="middle" fill="#555" stroke="#fff" stroke-width="5" paint-order="stroke" stroke-linejoin="round">critical、warning（webhook）</text>
+<path d="M985,208 L882,208" fill="none" stroke="#8a8a8a" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrd)" stroke-linejoin="round"/>
+<path d="M985,300 L882,300" fill="none" stroke="#8a8a8a" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrd)" stroke-linejoin="round"/>
+<circle cx="932" cy="300" r="15" fill="#141414"/>
+<text x="932" y="306.5" font-size="17" font-weight="700" text-anchor="middle" fill="#fff">7</text>
+<path d="M985,570 L882,570" fill="none" stroke="#8a8a8a" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrd)" stroke-linejoin="round"/>
+<text x="932" y="330" font-size="15" text-anchor="middle" fill="#777" stroke="#fff" stroke-width="5" paint-order="stroke" stroke-linejoin="round">唯讀查詢</text>
+<path d="M1110.0,600 L1110.0,670" fill="none" stroke="#8a8a8a" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrd)" stroke-linejoin="round"/>
+<text x="1122.0" y="642" font-size="15" text-anchor="start" fill="#777" stroke="#fff" stroke-width="5" paint-order="stroke" stroke-linejoin="round">只讀 OpenAPI schema</text>
+<path d="M1235,522 L1340,522" fill="none" stroke="#777" stroke-width="2" marker-end="url(#arr)" marker-start="url(#arr)" stroke-linejoin="round"/>
+<circle cx="1288" cy="522" r="15" fill="#141414"/>
+<text x="1288" y="528.5" font-size="17" font-weight="700" text-anchor="middle" fill="#fff">8</text>
+<path d="M1235,262 L1340,262" fill="none" stroke="#777" stroke-width="2" marker-end="url(#arr)" stroke-linejoin="round"/>
+<circle cx="1288" cy="262" r="15" fill="#141414"/>
+<text x="1288" y="268.5" font-size="17" font-weight="700" text-anchor="middle" fill="#fff">9</text>
+<path d="M1457.5,292 L1457.5,350" fill="none" stroke="#777" stroke-width="2" marker-end="url(#arr)" stroke-linejoin="round"/>
+<path d="M880,80 L1457.5,80 L1457.5,230" fill="none" stroke="#c0392b" stroke-width="2" stroke-dasharray="8 5" marker-end="url(#arrr)" stroke-linejoin="round"/>
+<circle cx="1380" cy="80" r="15" fill="#c0392b"/>
+<text x="1380" y="86.5" font-size="15" font-weight="700" text-anchor="middle" fill="#fff">10</text>
+<text x="1404" y="62" font-size="15" text-anchor="start" fill="#c0392b" stroke="#fff" stroke-width="5" paint-order="stroke" stroke-linejoin="round">AIAgent 開頭的 5 種告警</text>
+<path d="M542,704 L614,704 L614,592 L640,592" fill="none" stroke="#8a8a8a" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrd)" stroke-linejoin="round"/>
+<path d="M614,592 L614,318 L640,318" fill="none" stroke="#8a8a8a" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrd)" stroke-linejoin="round"/>
+<text x="624" y="650" font-size="15" text-anchor="start" fill="#777" stroke="#fff" stroke-width="5" paint-order="stroke" stroke-linejoin="round">面板查詢</text>
+<rect x="372" y="826" width="170" height="52" rx="9" fill="#f1f1f1" stroke="#b5b5b5" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text x="457.0" y="858.48" font-size="18" text-anchor="middle" fill="#666">使用者的瀏覽器</text>
+<path d="M457,826 L457,738" fill="none" stroke="#777" stroke-width="2" marker-end="url(#arr)" stroke-linejoin="round"/>
+<text x="469" y="800" font-size="15" text-anchor="start" fill="#555" stroke="#fff" stroke-width="5" paint-order="stroke" stroke-linejoin="round">看面板</text>
+<path d="M187.5,440 L187.5,538" fill="none" stroke="#777" stroke-width="2" marker-end="url(#arr)" stroke-linejoin="round"/>
+<text x="199.5" y="494" font-size="15" text-anchor="start" fill="#555" stroke="#fff" stroke-width="5" paint-order="stroke" stroke-linejoin="round">kernel log（stdout）</text>
+<path d="M70,412 L42,412 L42,772 L1110.0,772 L1110.0,738" fill="none" stroke="#777" stroke-width="2" marker-end="url(#arr)" stroke-linejoin="round"/>
+<text x="64" y="764" font-size="15" text-anchor="start" fill="#555" stroke="#fff" stroke-width="5" paint-order="stroke" stroke-linejoin="round">Node condition、Event</text>
+<text x="336" y="250" font-size="15" text-anchor="start" fill="#555" stroke="#fff" stroke-width="5" paint-order="stroke" stroke-linejoin="round">抓指標</text>
+<rect x="20" y="903" width="40" height="26" rx="6" fill="#ffffff" stroke="#9aa0a6" stroke-width="2"/>
+<text x="72" y="923" font-size="18" fill="#555">平台的 Pod</text>
+<rect x="200" y="903" width="40" height="26" rx="6" fill="#eef6f3" stroke="#2e8b6e" stroke-width="2.5"/>
+<text x="252" y="923" font-size="18" fill="#555">本專案提供的 Pod</text>
+<rect x="440" y="903" width="40" height="26" rx="6" fill="#f1f1f1" stroke="#b5b5b5" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text x="492" y="923" font-size="18" fill="#555">不是平台的 Pod：叢集本身、資料來源或叢集外的服務</text>
+<path d="M20,962 L90,962" fill="none" stroke="#777" stroke-width="2" marker-end="url(#arr)" stroke-linejoin="round"/>
+<text x="102" y="969" font-size="18" fill="#555">資料流向</text>
+<path d="M220,962 L290,962" fill="none" stroke="#8a8a8a" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrd)" stroke-linejoin="round"/>
+<text x="302" y="969" font-size="18" fill="#555">唯讀查詢</text>
+<path d="M420,962 L490,962" fill="none" stroke="#c0392b" stroke-width="2" stroke-dasharray="8 5" marker-end="url(#arrr)" stroke-linejoin="round"/>
+<text x="502" y="969" font-size="18" fill="#555">平台自己故障時，Alertmanager 直接寄信（不經過 ai-agent）</text>
+</svg>
