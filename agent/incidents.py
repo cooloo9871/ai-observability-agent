@@ -51,11 +51,12 @@ class Incidents:
 
     def known(self, labels):
         """已經處理過就回傳 True；嚴重程度升高時視為新事件。"""
-        s = scope(labels)
+        c, ns = scope(labels)
+        scopes = [(x, ns) for x in cluster.same(c)]   # 叢集改名後，用舊名稱處理過的也算
         with self.lock:
             now = self.clock()
             self.seen = {k: v for k, v in self.seen.items() if now - v[0] < self.ttl}
-            return any(self.seen.get((s, n), (0, 0))[1] >= rank(labels) for n in names(labels))
+            return any(self.seen.get((s, n), (0, 0))[1] >= rank(labels) for s in scopes for n in names(labels))
 
     def record(self, labels_list, related=(), level=None):
         """related：LLM 指出同一根因影響的對象，格式為 namespace/name。labels_list 必須屬於同一個叢集。"""

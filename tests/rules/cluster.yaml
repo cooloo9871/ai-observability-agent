@@ -1,0 +1,212 @@
+# 叢集改名、名稱設定錯誤與真的失聯（alerting/vmrule-generic.yaml）的測試，執行方式見 tests/rules/run.sh
+rule_files: [rules.yaml]
+evaluation_interval: 1m
+tests:
+  - name: 叢集改名（old 在第 90 分鐘改成 new），舊名稱不會被當成失聯
+    interval: 1m
+    input_series:
+      - series: 'up{cluster="old", job="kubelet"}'
+        values: '1x90 stale'
+      - series: 'up{cluster="new", job="kubelet"}'
+        values: '_x90 1x90'
+      - series: 'kube_pod_info{cluster="old", namespace="kube-system", pod="etcd-m1", uid="u-etcd"}'
+        values: '1x90 stale'
+      - series: 'kube_pod_info{cluster="new", namespace="kube-system", pod="etcd-m1", uid="u-etcd"}'
+        values: '_x90 1x90'
+    alert_rule_test:
+      - { eval_time: 105m, groupname: generic.cluster, alertname: ClusterMetricsMissing, exp_alerts: [] }
+      - { eval_time: 120m, groupname: generic.cluster, alertname: ClusterMetricsMissing, exp_alerts: [] }
+      - { eval_time: 149m, groupname: generic.cluster, alertname: ClusterMetricsMissing, exp_alerts: [] }
+      - { eval_time: 160m, groupname: generic.cluster, alertname: ClusterMetricsMissing, exp_alerts: [] }
+
+  - name: 一小時內改名兩次（a → b → c），再改回原來的名稱（c → a），都不會被當成失聯
+    interval: 1m
+    input_series:
+      - series: 'up{cluster="a", job="kubelet"}'
+        values: '1x80 stale _x38 1x60'
+      - series: 'up{cluster="b", job="kubelet"}'
+        values: '_x80 1x19 stale'
+      - series: 'up{cluster="c", job="kubelet"}'
+        values: '_x100 1x19 stale'
+      - series: 'kube_pod_info{cluster="a", namespace="kube-system", pod="etcd-m1", uid="u-etcd"}'
+        values: '1x80 stale _x38 1x60'
+      - series: 'kube_pod_info{cluster="b", namespace="kube-system", pod="etcd-m1", uid="u-etcd"}'
+        values: '_x80 1x19 stale'
+      - series: 'kube_pod_info{cluster="c", namespace="kube-system", pod="etcd-m1", uid="u-etcd"}'
+        values: '_x100 1x19 stale'
+    alert_rule_test:
+      - { eval_time: 95m, groupname: generic.cluster, alertname: ClusterMetricsMissing, exp_alerts: [] }
+      - { eval_time: 115m, groupname: generic.cluster, alertname: ClusterMetricsMissing, exp_alerts: [] }
+      - { eval_time: 135m, groupname: generic.cluster, alertname: ClusterMetricsMissing, exp_alerts: [] }
+      - { eval_time: 170m, groupname: generic.cluster, alertname: ClusterMetricsMissing, exp_alerts: [] }
+
+  - name: 叢集真的失聯，和改名前一樣在 10 分鐘內通知；另一個叢集還在不影響
+    interval: 1m
+    input_series:
+      - series: 'up{cluster="lost", job="kubelet"}'
+        values: '1x90 stale'
+      - series: 'kube_pod_info{cluster="lost", namespace="kube-system", pod="etcd-m1", uid="u-lost"}'
+        values: '1x90 stale'
+      - series: 'up{cluster="other", job="kubelet"}'
+        values: '1x180'
+      - series: 'kube_pod_info{cluster="other", namespace="kube-system", pod="etcd-m1", uid="u-other"}'
+        values: '1x180'
+    alert_rule_test:
+      - { eval_time: 90m, groupname: generic.cluster, alertname: ClusterMetricsMissing, exp_alerts: [] }
+      - eval_time: 102m
+        groupname: generic.cluster
+        alertname: ClusterMetricsMissing
+        exp_alerts:
+          - exp_labels: { cluster: lost, severity: critical }
+            exp_annotations:
+              summary: "整個叢集都沒有 metrics"
+              description: "叢集 lost 超過 5 分鐘沒有任何 metrics，這段時間它的問題都不會告警"
+
+  - name: 改名後新名稱一直沒有資料（vmagent 沒有起來），照常當成失聯
+    interval: 1m
+    input_series:
+      - series: 'up{cluster="old", job="kubelet"}'
+        values: '1x90 stale'
+      - series: 'kube_pod_info{cluster="old", namespace="kube-system", pod="etcd-m1", uid="u-etcd"}'
+        values: '1x90 stale'
+    alert_rule_test:
+      - eval_time: 102m
+        groupname: generic.cluster
+        alertname: ClusterMetricsMissing
+        exp_alerts:
+          - exp_labels: { cluster: old, severity: critical }
+            exp_annotations:
+              summary: "整個叢集都沒有 metrics"
+              description: "叢集 old 超過 5 分鐘沒有任何 metrics，這段時間它的問題都不會告警"
+
+  - name: 改名超過 1 小時後叢集失聯，用新名稱通知，舊名稱不會出現
+    interval: 1m
+    input_series:
+      - series: 'up{cluster="old", job="kubelet"}'
+        values: '1x70 stale'
+      - series: 'up{cluster="new", job="kubelet"}'
+        values: '_x70 1x70 stale'
+      - series: 'kube_pod_info{cluster="old", namespace="kube-system", pod="etcd-m1", uid="u-etcd"}'
+        values: '1x70 stale'
+      - series: 'kube_pod_info{cluster="new", namespace="kube-system", pod="etcd-m1", uid="u-etcd"}'
+        values: '_x70 1x70 stale'
+    alert_rule_test:
+      - { eval_time: 139m, groupname: generic.cluster, alertname: ClusterMetricsMissing, exp_alerts: [] }
+      - eval_time: 152m
+        groupname: generic.cluster
+        alertname: ClusterMetricsMissing
+        exp_alerts:
+          - exp_labels: { cluster: new, severity: critical }
+            exp_annotations:
+              summary: "整個叢集都沒有 metrics"
+              description: "叢集 new 超過 5 分鐘沒有任何 metrics，這段時間它的問題都不會告警"
+
+  - name: 改名不到 1 小時叢集就失聯，一樣在 10 分鐘內通知，信裡是舊名稱（新名稱還沒有 1 小時前的資料）
+    interval: 1m
+    input_series:
+      - series: 'up{cluster="old", job="kubelet"}'
+        values: '1x70 stale'
+      - series: 'up{cluster="new", job="kubelet"}'
+        values: '_x70 1x30 stale'
+      - series: 'kube_pod_info{cluster="old", namespace="kube-system", pod="etcd-m1", uid="u-etcd"}'
+        values: '1x70 stale'
+      - series: 'kube_pod_info{cluster="new", namespace="kube-system", pod="etcd-m1", uid="u-etcd"}'
+        values: '_x70 1x30 stale'
+    alert_rule_test:
+      - { eval_time: 99m, groupname: generic.cluster, alertname: ClusterMetricsMissing, exp_alerts: [] }
+      - eval_time: 112m
+        groupname: generic.cluster
+        alertname: ClusterMetricsMissing
+        exp_alerts:
+          - exp_labels: { cluster: old, severity: critical }
+            exp_annotations:
+              summary: "整個叢集都沒有 metrics"
+              description: "叢集 old 超過 5 分鐘沒有任何 metrics，這段時間它的問題都不會告警"
+
+  - name: 沒有 kube-state-metrics 的叢集認不出改名，照常通知（不會因為缺資料而漏掉失聯）
+    interval: 1m
+    input_series:
+      - series: 'up{cluster="old", job="node-exporter"}'
+        values: '1x90 stale'
+      - series: 'up{cluster="new", job="node-exporter"}'
+        values: '_x90 1x60'
+    alert_rule_test:
+      - eval_time: 102m
+        groupname: generic.cluster
+        alertname: ClusterMetricsMissing
+        exp_alerts:
+          - exp_labels: { cluster: old, severity: critical }
+            exp_annotations:
+              summary: "整個叢集都沒有 metrics"
+              description: "叢集 old 超過 5 分鐘沒有任何 metrics，這段時間它的問題都不會告警"
+
+  - name: 另一個叢集的 Pod 不會讓失聯的叢集被當成改名（UID 不同）
+    interval: 1m
+    input_series:
+      - series: 'up{cluster="lost", job="kubelet"}'
+        values: '1x90 stale'
+      - series: 'kube_pod_info{cluster="lost", namespace="kube-system", pod="etcd-m1", uid="u-lost"}'
+        values: '1x90 stale'
+      - series: 'up{cluster="other", job="kubelet"}'
+        values: '_x90 1x60'
+      - series: 'kube_pod_info{cluster="other", namespace="kube-system", pod="etcd-m1", uid="u-other"}'
+        values: '_x90 1x60'
+    alert_rule_test:
+      - eval_time: 102m
+        groupname: generic.cluster
+        alertname: ClusterMetricsMissing
+        exp_alerts:
+          - exp_labels: { cluster: lost, severity: critical }
+            exp_annotations:
+              summary: "整個叢集都沒有 metrics"
+              description: "叢集 lost 超過 5 分鐘沒有任何 metrics，這段時間它的問題都不會告警"
+
+  - name: 名稱不一致超過 10 分鐘才通知，信裡寫出是哪個元件、哪兩個名稱；改名當下的短暫不一致不通知
+    interval: 1m
+    input_series:
+      - series: 'ai_agent_cluster_name_mismatch{cluster="new", pod="ai-agent-a", component="k8s-state-collector", name="old", metrics_name="new"}'
+        values: '1x30'
+      - series: 'ai_agent_cluster_name_mismatch{cluster="new", pod="ai-agent-a", component="ai-agent", name="brief", metrics_name="new"}'
+        values: '1x5 stale'
+    alert_rule_test:
+      - { eval_time: 9m, groupname: ai-agent, alertname: AIAgentClusterNameConflict, exp_alerts: [] }
+      - eval_time: 12m
+        groupname: ai-agent
+        alertname: AIAgentClusterNameConflict
+        exp_alerts:
+          - exp_labels: { cluster: new, component: k8s-state-collector, name: old, metrics_name: new, severity: warning }
+            exp_annotations:
+              summary: "同一個叢集用了兩個名稱"
+              description: >-
+                k8s-state-collector 的 CLUSTER_NAME 是 old，但同一個叢集的 vmagent 用
+                externalLabels.cluster=new 送 metrics。請把兩邊改成同一個名稱。
+                改好之前，這個叢集的告警信可能沒有 K8s 物件和 Events，或標示成另一個叢集。
+
+  - name: 兩個叢集用了同一個名稱會通知；同名重建（舊的消失、新的出現）和 kube-state-metrics 有兩個副本都不會
+    interval: 1m
+    input_series:
+      - series: 'kube_namespace_created{cluster="twin", namespace="kube-system", instance="ksm-a:8080"}'
+        values: '1700000000x30'
+      - series: 'kube_namespace_created{cluster="twin", namespace="kube-system", instance="ksm-c:8080"}'
+        values: '1700500000x30'
+      - series: 'kube_namespace_created{cluster="rebuilt", namespace="kube-system", instance="ksm-a:8080"}'
+        values: '1700000000x10 stale'
+      - series: 'kube_namespace_created{cluster="rebuilt", namespace="kube-system", instance="ksm-b:8080"}'
+        values: '_x10 1700900000x20'
+      - series: 'kube_namespace_created{cluster="ha", namespace="kube-system", instance="ksm-a:8080"}'
+        values: '1700000000x30'
+      - series: 'kube_namespace_created{cluster="ha", namespace="kube-system", instance="ksm-b:8080"}'
+        values: '1700000000x30'
+    alert_rule_test:
+      - { eval_time: 9m, groupname: ai-agent, alertname: AIAgentClusterNameConflict, exp_alerts: [] }
+      - eval_time: 25m
+        groupname: ai-agent
+        alertname: AIAgentClusterNameConflict
+        exp_alerts:
+          - exp_labels: { cluster: twin, severity: warning }
+            exp_annotations:
+              summary: "兩個叢集用了同一個名稱"
+              description: >-
+                有
+                2 個不同的叢集都用 twin 這個名稱送 metrics，它們的資料和告警會混在一起，分不出是哪一個。
+                請把其中一個改成別的名稱：vmagent 的 externalLabels.cluster 和 k8s-state-collector 的 CLUSTER_NAME 一起改。

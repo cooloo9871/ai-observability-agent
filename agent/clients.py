@@ -1,6 +1,7 @@
 """對外連線：VictoriaMetrics、VictoriaLogs、LLM。Kubernetes API 只有收集器和指令檢查（OpenAPI）會用到。"""
 import calendar
 import json
+import logging
 import ssl
 import time
 import urllib.error
@@ -10,6 +11,7 @@ import urllib.request
 import cluster
 import settings
 
+log = logging.getLogger("agent")
 SA = "/var/run/secrets/kubernetes.io/serviceaccount/"
 
 
@@ -66,7 +68,8 @@ def _lines(body):
 
 # ---------- K8s 狀態（由各叢集的 collector 送進 VictoriaLogs）----------
 STATE_MAX_AGE = 600      # 超過這個時間沒更新，就不再相信這份狀態
-_sync_cache = {"at": None, "data": {}}
+RENAME_GAP = 180         # 同一個叢集的新名稱比舊名稱晚這麼久還在回報，才確定舊名稱已經不用了
+_sync_cache = {"at": None, "data": {}, "all": {}, "ids": {}, "renamed": {}}   # all 包含已經改名的舊名稱，data 不包含
 
 
 def _tenant():
@@ -85,13 +88,58 @@ def _state_query(logsql, start):
                        {"query": logsql, "start": int(start), "end": int(time.time()) + 300, "timeout": "25s"}, headers=_tenant()))
 
 
+def _epoch(text):
+    return calendar.timegm(time.strptime(text[:19], "%Y-%m-%dT%H:%M:%S"))
+
+
+def _identities():
+    """{叢集名稱: (kube-system namespace 的 UID, 它的建立時間)}。UID 從叢集建立到刪除都不變，改名也不會變。
+
+    讀的是 collector 本來就會送的 namespace 物件，所以任何版本的 collector、升級前寫入的資料都適用。
+    collector 每 30 分鐘重送一次全部物件，所以多往前查一點。"""
+    out = {}
+    for r in _state_query('kind:="namespace" name:="kube-system" | sort by (_time desc) partition by (cluster) limit 1', time.time() - 90000):
+        try:
+            md = json.loads(r["_msg"])["metadata"]
+            out[r["cluster"]] = (md["uid"], _epoch(md["creationTimestamp"]))
+        except (ValueError, KeyError, TypeError):
+            continue
+    return out
+
+
+def successor(name, gap=0):
+    """同一個叢集（kube-system 的 UID 相同）比 name 晚回報超過 gap 秒的名稱，也就是它改名後的名稱；沒有就回傳 None。
+
+    要有另一個名稱接手才算改名，所以叢集真的失聯時（沒有名稱在回報）一定還是會告警。"""
+    sync, ids = _sync_cache["all"], _sync_cache["ids"]
+    uid = ids.get(name, ("",))[0]
+    new = max((c for c in sync if c != name and uid and ids.get(c, ("",))[0] == uid), key=lambda c: sync[c][0], default=None)
+    return new if new and name in sync and sync[new][0] - sync[name][0] > gap else None
+
+
 def k8s_sync(max_age=15):
-    """{叢集: (最後更新時間, {kind: 上次完整收集的時間})}，包含一天內有回報過的叢集。"""
+    """{叢集: (最後更新時間, {kind: 上次完整收集的時間})}，包含一天內有回報過的叢集；已經改名的舊名稱不算。"""
     if _sync_cache["at"] is None or time.monotonic() - _sync_cache["at"] > max_age:
         rows = _state_query('kind:="sync" | sort by (_time desc) partition by (cluster) limit 1', time.time() - 86400)
-        _sync_cache["data"] = {r["cluster"]: (calendar.timegm(time.strptime(r["_time"][:19], "%Y-%m-%dT%H:%M:%S")), json.loads(r["_msg"])) for r in rows}
-        _sync_cache["at"] = time.monotonic()
+        data, before = {r["cluster"]: (_epoch(r["_time"]), json.loads(r["_msg"])) for r in rows}, _sync_cache["renamed"]
+        try:
+            ids = _identities()
+        except QueryError as e:   # 認不出改名時，舊名稱照常當成停止回報的叢集，不會漏掉真的失聯
+            log.warning("查詢叢集身分失敗: %s", e)
+            ids = {}
+        _sync_cache.update(all=data, ids=ids)
+        # 相差不到 RENAME_GAP 可能是同一個叢集裡有兩個 collector 同時在跑，先不判斷
+        old = {c: successor(c, RENAME_GAP) for c in data if successor(c, RENAME_GAP)}
+        for o, n in old.items():
+            if before.get(o) != n:
+                log.info("叢集 %s 已改名為 %s（kube-system 的 UID 相同），舊名稱不再當成失聯的叢集", o, n)
+        _sync_cache.update(data={c: v for c, v in data.items() if c not in old}, renamed=old, at=time.monotonic())
     return _sync_cache["data"]
+
+
+def k8s_ids():
+    """最近一次 k8s_sync 讀到的 {叢集名稱: (UID, 建立時間)}，包含已經改名的舊名稱。"""
+    return _sync_cache["ids"]
 
 
 def k8s_state(kind, namespace=None, name=None):
@@ -101,6 +149,12 @@ def k8s_state(kind, namespace=None, name=None):
         raise QueryError("這個告警沒有標示叢集，無法查詢 K8s 狀態")
     seen, kinds = k8s_sync().get(c, (0, {}))
     if time.time() - seen > STATE_MAX_AGE:
+        other = [n for who, n, m in cluster.mismatches() if m == c and who == "k8s-state-collector"]
+        if other:
+            raise QueryError(f"叢集 {c} 的 K8s 狀態是用另一個名稱 {other[0]} 送來的："
+                             "k8s-state-collector 的 CLUSTER_NAME 和 vmagent 的 externalLabels.cluster 不一樣")
+        if c in _sync_cache["renamed"]:
+            raise QueryError(f"叢集 {c} 已經改名為 {_sync_cache['renamed'][c]}，但這份資料還帶著舊名稱：送出它的元件（例如 VLAgent 的 extraFields）還沒有改")
         raise QueryError(f"叢集 {c} 沒有最新的 K8s 狀態（collector 沒有安裝或已停止）")
     if kind not in kinds:
         raise QueryError(f"叢集 {c} 最近一次收集 {kind} 失敗")
