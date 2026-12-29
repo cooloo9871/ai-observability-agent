@@ -18,7 +18,7 @@
 | 階段 8 | Perses 面板 |
 | 階段 9 | 總驗收 |
 | 選用驗證 | promgo、logapp、故障測試、假的 kernel 錯誤，不屬於平台 |
-| 附錄 A～C | 疑難排解、已知限制、移除平台 |
+| 附錄 A～D | 疑難排解、已知限制、移除平台、會寄信的事件 |
 
 ---
 
@@ -47,19 +47,11 @@
 補充：
 
 - ai-agent 不讀 K8s API 上的資源。它只讀 API server 的 OpenAPI schema，用來檢查信裡建議的指令欄位對不對。
-- 除了告警，ai-agent 每小時也會主動巡檢一次。
+- 除了告警，ai-agent 每小時也會主動巡檢一次。會寄信的事件全部列在[附錄 D](#alert-list)。
 - Perses 是面板，從 VMSingle 和 VLSingle 讀資料（圖上的虛線），使用者用瀏覽器看。它不在告警流程內，所以沒有編號。
 - VictoriaMetrics Operator 依照 VM*、VL* 這些資源，建立並管理對應的 Pod。它不在資料流內，所以圖上沒有連線，也沒有編號。
 
-> **第 10 步的告警**名稱都以 `AIAgent` 開頭，共五種：
->
-> | 告警 | 觸發條件 |
-> |---|---|
-> | `AIAgentDown` | ai-agent 停止超過 5 分鐘 |
-> | `AIAgentLLMDown` | LLM 檢查連續失敗 10 分鐘 |
-> | `AIAgentAnalysisFailing` | 2 天內有 2 次以上分析失敗 |
-> | `AIAgentMailFailing` | ai-agent 寄信重試 3 次後放棄 |
-> | `AIAgentQueueStuck` | 告警排隊等待分析，連續 30 分鐘沒有消化完 |
+> **第 10 步的告警**名稱都以 `AIAgent` 開頭，共五種：ai-agent 停止、LLM 不能用、分析一直失敗、寄信失敗、告警處理不完。條件見[附錄 D.3](#alert-list)。
 >
 > VMAgent 平常就會抓 ai-agent 的 `/metrics`，所以能發現這些狀況。
 
@@ -1594,19 +1586,12 @@ alert-gmail-config   4s    operational
 
 [`alerting/vmrule-generic.yaml`](https://github.com/cooloo9871/ai-observability-agent/blob/v0.1.15/alerting/vmrule-generic.yaml) 是通用的告警規則（VMRule `generic-alerts`，32 條告警），涵蓋所有 namespace，新服務部署後自動納入：
 
-| 群組 | 告警 |
-|---|---|
-| `generic.pod` | `PodCrashLooping`、`PodOOMKilled`、`PodCannotStart`、`PodPendingTooLong`、`PodNotReady`、`LivenessProbeFailing`、`CPUThrottlingHigh`、`PodEvicted`、`PodStuckTerminating` |
-| `generic.workload` | `DeploymentReplicasUnavailable`、`StatefulSetReplicasNotReady`、`DaemonSetNotReady`、`HPANotWorking`、`JobFailed` |
-| `generic.node` | `NodeNotReady`、`NodeMemoryHigh`、`NodeCPUHigh`、`NodeDiskLow`、`NodePressure`、`NodeProblem`、`NodeKernelError` |
-| `generic.storage` | `PVCAlmostFull` |
-| `generic.monitoring` | `AlertRuleError` |
-| `generic.cluster` | `ClusterMetricsMissing`、`K8sStateStale` |
-| `ai-agent` | `AIAgentDown`、`AIAgentLLMDown`、`AIAgentAnalysisFailing`、`AIAgentMailFailing`、`AIAgentQueueStuck` |
-| `generic.target` | `TargetDown` |
-| `generic.logs` | `LogErrorSpike` |
+- 27 條一般告警：Pod、workload、節點、儲存、log 和監控本身的問題，由 ai-agent 分析後寄信。
+- 5 條 `AIAgent*` 告警：平台自己的問題，由 Alertmanager 直接寄信。
 
-[`alerting/vmrule-logs.yaml`](https://github.com/cooloo9871/ai-observability-agent/blob/v0.1.15/alerting/vmrule-logs.yaml)（VMRule `log-error-recording`）每分鐘統計各容器最近 5 分鐘的 error log 筆數，寫成指標 `log_errors:count5m`，上面的 `LogErrorSpike` 會用到。它帶有 `datasource: vlogs` 這個 label，所以只會由 vmalert-logs 執行。
+每一條的觸發條件、持續時間和嚴重程度，以及哪些情況不會寄信，見[附錄 D：會寄信的事件](#alert-list)。
+
+[`alerting/vmrule-logs.yaml`](https://github.com/cooloo9871/ai-observability-agent/blob/v0.1.15/alerting/vmrule-logs.yaml)（VMRule `log-error-recording`）每分鐘統計各容器最近 5 分鐘的 error log 筆數，寫成指標 `log_errors:count5m`，告警 `LogErrorSpike` 會用到。它帶有 `datasource: vlogs` 這個 label，所以只會由 vmalert-logs 執行。
 
 五個檔案都不需要修改，直接從 GitHub 套用：
 
@@ -1741,13 +1726,7 @@ $ kubectl -n monitoring port-forward svc/vmalert-vmalert 8080:8080
 
 平台自己壞掉時，Alertmanager 直接寄信給你。這些告警不經過 ai-agent，所以 ai-agent 或 LLM 壞掉時信還是會到：
 
-| 告警 | 觸發條件 | 代表什麼 |
-|---|---|---|
-| `AIAgentDown` | VMAgent 連續 5 分鐘抓不到 ai-agent | 恢復之前不會有任何告警信 |
-| `AIAgentLLMDown` | LLM 檢查連續失敗 10 分鐘 | 信件只會附原始資料。信裡會寫原因，例如 `HTTP 400: Model not found` |
-| `AIAgentAnalysisFailing` | 2 天內有 2 次以上分析失敗。最後一次失敗的 12 小時後解除 | LLM 檢查有回應，但真正的分析會失敗 |
-| `AIAgentMailFailing` | ai-agent 寄信重試 3 次後放棄 | 有一則告警沒有送到任何人手上 |
-| `AIAgentQueueStuck` | 告警排隊等待分析，連續 30 分鐘沒有消化完 | 信件會延遲，ai-agent 過載或卡住 |
+共五種：`AIAgentDown`、`AIAgentLLMDown`、`AIAgentAnalysisFailing`、`AIAgentMailFailing`、`AIAgentQueueStuck`。各自的條件和代表的意思見[附錄 D.3](#alert-list)。
 
 * LLM 檢查是每 5 分鐘送一個很小的請求，要求模型呼叫一個 tool。它能發現 server 連不到、API key 錯誤、模型名稱不存在、模型不會 tool calling。
 * 單獨一次分析失敗、單獨一次 LLM 檢查失敗、ai-agent 重啟，都不會寄信。
@@ -2401,7 +2380,7 @@ $ kubectl -n default delete service svc-promgo --ignore-not-found
 | `FAIL LLM`，「did not call the tool」 | 模型不支援 tool calling，換一個模型 |
 | `FAIL Kubernetes state` | k8s-state-collector 沒有執行、連不到 VLSingle，或它的 `CLUSTER_NAME` 和 `vmagent.yaml` 的 `cluster` 不一樣 |
 | `FAIL SMTP` | 要用應用程式密碼，不是 Gmail 的登入密碼 |
-| 告警有觸發，但沒有收到信 | 先確認 7.1 的兩個設定是 `true`，再看 ai-agent 的 log。出現「不需處理，不寄信」代表 AI 判斷不需要處理 |
+| 告警有觸發，但沒有收到信 | 先確認 7.1 的兩個設定是 `true`，再看 ai-agent 的 log。出現「不需處理，不寄信」代表 AI 判斷不需要處理。其他不寄信的情況見附錄 D.5 |
 | ai-agent 明明在執行，卻收到 `AIAgentDown` | VMAgent 沒有抓到 ai-agent。確認 `vmagent.yaml` 有 `selectAllByDefault: true` |
 | 收到 `AIAgentLLMDown` | 原因寫在信裡。確認 `LLM_URL`、`LLM_MODEL` 和 Secret `ai-agent-llm` |
 | ai-agent 壞了，卻沒有收到 `AIAgent*` 的信 | `vmalertmanagerconfig.yaml` 的信箱沒有換成你的，或 SMTP 帳號不能用了。用 `kubectl -n monitoring get vmalertmanagerconfig alert-gmail-config -o yaml` 確認 |
@@ -2634,3 +2613,132 @@ $ kubectl get pv | grep monitoring/
 - **測試叢集**：一個用完就刪的單節點叢集（kind，Kubernetes v1.35.0，`local-path` provisioner），照這份文件部署階段 1 到 8.1 之後，把這個附錄的指令照原樣執行，兩條路徑各做一次。「刪除 VMSingle、VLSingle 後 PVC 會留下」「Perses 的 PVC 接回去」「`Released` 的 PV 改回 `Delete` 會自己消失」都是在這裡確認的。
 - **我們的 lab**（6 個節點）：實際移除過一次平台並保留資料。確認了 `helm uninstall perses` 會立刻刪掉 PVC、PV 改成 `Retain` 後資料還在、`helm uninstall vmo` 會留下 CRD 和 Lease、Node condition 會留下，以及其他 namespace 的工作負載不受影響。lab 當時是用另一種方式安裝的，資源名稱和這份文件不完全相同，而且刪除 VMSingle、VLSingle 時加了 `--cascade=orphan`，所以 C.2 的指令沒有在 lab 上照原樣執行。lab 的 CRD、Secret、namespace 都保留，沒有執行 C.4 的刪除指令。
 - **沒有驗證**：`local-path` 以外的儲存驅動；多節點叢集上照這個附錄從頭到尾執行；清除 Node condition。測試叢集的 Node Problem Detector 沒有成功啟動，所以 Node condition 留下這件事只在 lab 上看過。
+
+<a id="alert-list"></a>
+
+# 附錄 D：會寄信的事件
+
+平台會寄信的事件共 36 種：27 種一般告警、4 種巡檢、5 種平台自己的告警。下面的表格和 GitHub 上的規則檔一致，有自動測試檢查。
+
+- **持續**：條件要連續成立這麼久才會告警。「立即」代表條件成立後的下一次檢查就告警（規則每 30 秒或 1 分鐘檢查一次）。
+- **嚴重程度**：`critical` 的信主旨開頭是 `[嚴重]`，`warning` 是 `[警告]`。
+- 表格裡的數字都是預設值，修改方法見 D.6。
+
+## D.1 一般告警（27 種）
+
+規則在 [`alerting/vmrule-generic.yaml`](https://github.com/cooloo9871/ai-observability-agent/blob/v0.1.15/alerting/vmrule-generic.yaml)，涵蓋所有 namespace。告警先送到 ai-agent，由它分析後寄信。
+
+**Pod（9 種）**
+
+| 告警 | 說明 | 觸發條件 | 持續 | 嚴重程度 |
+|---|---|---|---|---|
+| `PodCrashLooping` | Pod 一直重啟 | 容器處於 `CrashLoopBackOff`，或 10 分鐘內重啟 3 次以上 | 2 分鐘 | `critical` |
+| `PodOOMKilled` | 容器超過記憶體上限，被終止 | 10 分鐘內有重啟，而且上一次終止的原因是 `OOMKilled` | 立即 | `warning` |
+| `PodCannotStart` | Pod 無法啟動 | 映像檔拉不下來（`ImagePullBackOff`、`ErrImagePull`、`InvalidImageName`），或容器建立失敗（`CreateContainerConfigError`、`CreateContainerError`、`RunContainerError`） | 2 分鐘 | `critical` |
+| `PodPendingTooLong` | Pod 一直無法執行，例如排不上節點 | Pod 處於 `Pending`。容器已經回報其他等待原因的不算，例如拉不到映像檔 | 10 分鐘 | `warning` |
+| `PodNotReady` | Pod 在執行，但 readiness probe 沒有通過 | Pod 是 `Running` 但未就緒。刪除中的不算 | 10 分鐘 | `warning` |
+| `LivenessProbeFailing` | liveness probe 一直失敗，達到上限後容器會被重啟 | 5 分鐘內失敗超過 3 次，而且沒有任何一次成功 | 5 分鐘 | `warning` |
+| `CPUThrottlingHigh` | 容器的 CPU 嚴重不足 | 超過 90% 的時間因為 CPU limit 被限速 | 15 分鐘 | `warning` |
+| `PodEvicted` | Pod 被驅逐 | 有 Pod 被驅逐，而且它建立還不到 30 分鐘 | 立即 | `warning` |
+| `PodStuckTerminating` | Pod 卡在 `Terminating`，刪不掉 | 開始刪除後超過 10 分鐘還在 | 1 分鐘 | `warning` |
+
+**Workload（5 種）**
+
+| 告警 | 說明 | 觸發條件 | 持續 | 嚴重程度 |
+|---|---|---|---|---|
+| `DeploymentReplicasUnavailable` | Deployment 副本不足 | 可用的副本數少於設定的副本數 | 10 分鐘 | `warning` |
+| `StatefulSetReplicasNotReady` | StatefulSet 副本不足 | 就緒的副本數少於設定的副本數 | 10 分鐘 | `warning` |
+| `DaemonSetNotReady` | DaemonSet 有節點沒有就緒 | 就緒的 Pod 數少於應該執行的節點數 | 10 分鐘 | `warning` |
+| `HPANotWorking` | HPA 無法自動擴縮 | HPA 的 `ScalingActive` 是 `False`，而且目前副本數大於 0 | 10 分鐘 | `warning` |
+| `JobFailed` | Job 執行失敗 | Job 被標記為失敗，而且是 1 小時內開始的 | 立即 | `warning` |
+
+**節點（7 種）**
+
+| 告警 | 說明 | 觸發條件 | 持續 | 嚴重程度 |
+|---|---|---|---|---|
+| `NodeNotReady` | 節點未就緒 | 節點的 `Ready` 不是 `True` | 2 分鐘 | `critical` |
+| `NodeMemoryHigh` | 節點的記憶體快用完 | 記憶體使用率超過 90% | 10 分鐘 | `warning` |
+| `NodeCPUHigh` | 節點的 CPU 很忙 | CPU 使用率（5 分鐘平均）超過 90% | 15 分鐘 | `warning` |
+| `NodeDiskLow` | 節點的磁碟快滿 | 任何一個檔案系統剩餘不到 20%。tmpfs、overlay、squashfs、ramfs 不算 | 5 分鐘 | `warning` |
+| `NodePressure` | 節點資源不足，kubelet 可能開始驅逐 Pod | 節點回報 `MemoryPressure`、`DiskPressure` 或 `PIDPressure` | 2 分鐘 | `warning` |
+| `NodeProblem` | 節點的作業系統或硬體有問題 | 上面四種以外的 Node condition 變成 `True`，例如 Node Problem Detector 回報的 `KernelDeadlock`、`ReadonlyFilesystem` | 1 分鐘 | `critical` |
+| `NodeKernelError` | 節點的 kernel 出現錯誤訊息 | Node Problem Detector 在 10 分鐘內記到 kernel 問題。`OOMKilling` 和會變成 Node condition 的問題不算 | 立即 | `warning` |
+
+**儲存、log、監控本身（6 種）**
+
+| 告警 | 說明 | 觸發條件 | 持續 | 嚴重程度 |
+|---|---|---|---|---|
+| `PVCAlmostFull` | PVC 快滿 | 剩餘空間不到 15% | 5 分鐘 | `warning` |
+| `LogErrorSpike` | error log 突然變多 | 同一個容器 5 分鐘內的 error log 超過 30 筆，而且超過過去一天平均的 3 倍。統計要先累積 30 分鐘才開始判斷 | 2 分鐘 | `warning` |
+| `ClusterMetricsMissing` | 整個叢集都沒有指標，這段時間它的問題都不會告警 | 1 小時前有指標的叢集，現在完全沒有 | 5 分鐘 | `critical` |
+| `TargetDown` | 某個抓取目標抓不到指標 | 目標的 `up` 是 0 | 5 分鐘 | `warning` |
+| `K8sStateStale` | K8s 狀態停止更新，分析時看不到 K8s 物件和 Events | k8s-state-collector 超過 10 分鐘沒有送資料 | 5 分鐘 | `warning` |
+| `AlertRuleError` | 監控規則執行失敗，那條規則等於沒有作用 | 5 分鐘內有規則執行出錯 | 5 分鐘 | `warning` |
+
+## D.2 巡檢（4 種）
+
+ai-agent 啟動 1 分鐘後做第一次巡檢，之後每小時一次，用來補抓告警規則還沒觸發的問題。查詢寫在 `queries.toml` 的 `[[patrol]]`。
+
+| 巡檢項目 | 條件 |
+|---|---|
+| 1 小時內重啟過的 container（次數） | 容器在 1 小時內重啟 1 次以上，而且 Pod 還在 |
+| 超過 15 分鐘仍未就緒的 Pod | Pod 連續 15 分鐘未就緒。已經結束的、建立不到 15 分鐘的不算 |
+| 依目前趨勢，3 天內磁碟會滿的節點（預估剩餘 bytes） | 照過去 12 小時的趨勢，節點的 `/` 會在 3 天內用完 |
+| error log 明顯高於平常（每 5 分鐘筆數） | 同一個容器 5 分鐘內的 error log 超過 20 筆，而且超過過去一天平均的 2 倍 |
+
+- 一個叢集一次巡檢最多一封信，主旨開頭是 `[巡檢]`。
+- 已經在告警中（包含還在等「持續」時間）的對象會略過，由告警處理。
+- 同一個對象 24 小時內只會被巡檢提出一次。
+- AI 判斷不需要處理，或 AI 分析失敗時，巡檢不寄信。
+
+## D.3 平台自己的告警（5 種）
+
+同樣在 `vmrule-generic.yaml`（群組 `ai-agent`）。這些告警不經過 ai-agent，由 Alertmanager 直接寄信，信裡沒有 AI 分析。
+
+| 告警 | 說明 | 觸發條件 | 持續 | 嚴重程度 |
+|---|---|---|---|---|
+| `AIAgentDown` | ai-agent 停止。恢復之前不會有其他告警信 | VMAgent 抓不到 ai-agent 的指標 | 5 分鐘 | `critical` |
+| `AIAgentLLMDown` | LLM 連不上或不能用。告警信只會附原始資料。這封信會寫原因，例如 `HTTP 400: Model not found` | 每 5 分鐘一次的 LLM 檢查一直失敗 | 10 分鐘 | `critical` |
+| `AIAgentAnalysisFailing` | LLM 檢查有回應，但真正的分析會失敗 | 2 天內有 2 次以上分析失敗。最後一次失敗的 12 小時後解除 | 立即 | `warning` |
+| `AIAgentMailFailing` | 有告警沒有送到任何人手上 | 1 小時內有信重試 3 次後還是寄不出去 | 立即 | `critical` |
+| `AIAgentQueueStuck` | 信件會延遲，ai-agent 過載或卡住 | 一直有告警在排隊等待分析 | 30 分鐘 | `warning` |
+
+## D.4 自己加的規則
+
+自己加的 VMRule 只要 `severity` 是 `critical` 或 `warning`，就會和 D.1 一樣送到 ai-agent 分析後寄信。這份文件只有選用 A.5 加了一條：
+
+| 告警 | 說明 | 觸發條件 | 持續 | 嚴重程度 |
+|---|---|---|---|---|
+| `PromgoDown` | 範例應用 promgo 的指標抓不到 | `up` 是 0，或指標整個消失（例如副本數縮到 0） | 1 分鐘 | `critical` |
+
+## D.5 有事情發生，但不會寄信的情況
+
+| 情況 | 會怎麼樣 |
+|---|---|
+| AI 判斷不需要處理 | 只寫進 ai-agent 的 log（「不需處理，不寄信」）。只要其中有 `critical` 告警就一定寄信 |
+| 同一件事已經寄過 | 同一個對象 4 小時內不重複寄信，嚴重程度升到 `critical` 時例外。問題一直沒修好時，Alertmanager 每 24 小時重送一次，所以大約每天收到一封 |
+| 同一個 namespace 同時有好幾個告警 | 60 秒內到的告警合併成一封信。AI 指出是同一個原因影響到的其他對象，4 小時內也不再另外寄信 |
+| 對象已經刪除 | Pod 的告警：Pod 或它的 namespace 已經刪除就不寄信。workload、HPA、PVC 的告警：對象已經刪除，而且告警也解除了才不寄。節點的告警和 `PodStuckTerminating` 不受影響 |
+| namespace 被排除 | `EXCLUDE_NAMESPACES` 列出的 namespace，告警和巡檢都略過 |
+| 問題恢復了 | 不寄恢復通知 |
+| `severity` 不是 `critical` 或 `warning` | Alertmanager 直接丟棄（7.2 的路由） |
+| ai-agent 停止，或 SMTP 帳號不能用 | 見附錄 B |
+
+D.3 的告警不受前五項影響。它們由 Alertmanager 依 `alertname`、叢集、namespace 分組，同一組還在觸發時每 24 小時再寄一次。
+
+## D.6 可以調整的設定
+
+| 要改什麼 | 預設值 | 改哪裡 |
+|---|---|---|
+| 門檻、持續時間、嚴重程度 | 上面各表 | 下載 `vmrule-generic.yaml`，改 `expr`、`for`、`severity`，再 `kubectl apply -f`，取代 7.4 的網址 |
+| 巡檢項目 | D.2 | 6.1 的 `queries.toml`，改完重新建立 ConfigMap `ai-agent-config` |
+| 巡檢間隔 | 3600 秒，0 代表關閉 | 6.2 的 `PATROL_INTERVAL` |
+| 同一件事多久內不重複寄信 | 14400 秒 | 6.2 的 `DEDUPE_SECONDS` |
+| 不監控的 namespace | 沒有 | 6.2 的 `EXCLUDE_NAMESPACES` |
+| LLM 檢查間隔 | 300 秒，0 代表關閉 | 6.2 的 `LLM_CHECK_INTERVAL` |
+| 合併告警的等待時間 | 60 秒 | `BATCH_SECONDS`，在 6.2 的 `ai-agent-settings` 加一行 |
+| 巡檢同一個對象多久提出一次 | 86400 秒 | `PATROL_REPEAT_SECONDS`，同上 |
+| 沒修好的問題多久重送一次 | 24 小時 | 7.2 的 `repeat_interval` |
+| 恢復通知 | 關閉 | 只有 D.3 的告警可以開：7.2 `gmail` receiver 的 `send_resolved`。ai-agent 不處理恢復通知 |
+
+改 ConfigMap 之後要重啟 ai-agent 才會生效，指令在附錄 A 最後。
