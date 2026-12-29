@@ -265,7 +265,7 @@ spec:
               ai-agent 對 LLM 的定期測試（含 tool calling）已經連續失敗超過 10 分鐘，這段時間的告警信只有原始資料。
               原因：{{ range query "ai_agent_llm_check_failed" }}{{ .Labels.reason }}　{{ end }}
               請確認 config/settings.env 的 LLM_URL、LLM_MODEL 和 Secret ai-agent-llm，再執行：
-              kubectl -n monitoring exec -i deploy/ai-agent -- python - < scripts/check_connections.py
+              kubectl -n monitoring exec deploy/ai-agent -- python /app/check_connections.py
         # 2 天內失敗 2 次以上才通知：只失敗一次（LLM 剛好逾時）不寄信；一天只失敗一次的情況，第二天會通知
         # 第二個條件：最後一次失敗的 12 小時後自動解除，不會修好了還每天提醒
         - alert: AIAgentAnalysisFailing

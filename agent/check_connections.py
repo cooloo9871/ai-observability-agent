@@ -1,16 +1,15 @@
 """Check every connection the agent needs. Sends no mail and changes nothing.
 
-Usage: kubectl -n monitoring exec -i deploy/ai-agent -- python - < scripts/check_connections.py
+Usage: kubectl -n monitoring exec deploy/ai-agent -- python /app/check_connections.py
 """
 import os
 import sys
 import time
 
-sys.path.insert(0, "/app")
-import clients  # noqa: E402
-import cluster  # noqa: E402
-import notify  # noqa: E402
-import settings as s  # noqa: E402
+import clients
+import cluster
+import notify
+import settings as s
 
 
 def metrics():

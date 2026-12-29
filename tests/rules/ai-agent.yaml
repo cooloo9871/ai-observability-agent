@@ -22,7 +22,7 @@ tests:
                 ai-agent 對 LLM 的定期測試（含 tool calling）已經連續失敗超過 10 分鐘，這段時間的告警信只有原始資料。
                 原因：HTTP 400: Model not found　
                 請確認 config/settings.env 的 LLM_URL、LLM_MODEL 和 Secret ai-agent-llm，再執行：
-                kubectl -n monitoring exec -i deploy/ai-agent -- python - < scripts/check_connections.py
+                kubectl -n monitoring exec deploy/ai-agent -- python /app/check_connections.py
 
   - name: LLM 短暫中斷（一次檢查失敗）不通知
     interval: 1m
@@ -48,7 +48,7 @@ tests:
           - exp_labels: { cluster: lab, severity: critical }
             exp_annotations:
               summary: 'LLM 連不上或不能用，告警信暫時沒有 AI 分析'
-              description: 'ai-agent 對 LLM 的定期測試（含 tool calling）已經連續失敗超過 10 分鐘，這段時間的告警信只有原始資料。 原因： 請確認 config/settings.env 的 LLM_URL、LLM_MODEL 和 Secret ai-agent-llm，再執行： kubectl -n monitoring exec -i deploy/ai-agent -- python - < scripts/check_connections.py'
+              description: 'ai-agent 對 LLM 的定期測試（含 tool calling）已經連續失敗超過 10 分鐘，這段時間的告警信只有原始資料。 原因： 請確認 config/settings.env 的 LLM_URL、LLM_MODEL 和 Secret ai-agent-llm，再執行： kubectl -n monitoring exec deploy/ai-agent -- python /app/check_connections.py'
 
   - name: 正常重啟、沒有啟用 LLM 檢查、沒有任何失敗時，都不通知
     interval: 1m

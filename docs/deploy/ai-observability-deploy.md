@@ -76,9 +76,9 @@
 | node-exporter | 節點硬體和作業系統的指標 | v1.9.1 | DaemonSet（hostNetwork） | 9100 |
 | VLSingle | 儲存和查詢 log，保留 7 天 | victoria-logs v1.55.0 | Deployment + PVC 20Gi | 9428；NodePort 30081 |
 | VLAgent | 收集每個節點上的容器 log | vlagent v1.55.0 | DaemonSet | 9429 |
-| ai-agent | 收告警、查資料、問 LLM、寄信 | `ghcr.io/cooloo9871/ai-observability-agent:0.1.14` | Deployment（只能 1 個副本） | 8080 |
-| k8s-state-collector | 把 K8s 資源狀態和 Events 送進 VLSingle | 同上，0.1.14 | Deployment | 無 |
-| Node Problem Detector | 把節點的 kernel 問題寫成 Node condition 和 Event；`kernel-log` 容器印出 kernel log | node-problem-detector v1.37.0；`kernel-log` 用 ai-agent 映像檔 0.1.14 | DaemonSet（privileged） | 20257（指標） |
+| ai-agent | 收告警、查資料、問 LLM、寄信 | `ghcr.io/cooloo9871/ai-observability-agent:0.1.15` | Deployment（只能 1 個副本） | 8080 |
+| k8s-state-collector | 把 K8s 資源狀態和 Events 送進 VLSingle | 同上，0.1.15 | Deployment | 無 |
+| Node Problem Detector | 把節點的 kernel 問題寫成 Node condition 和 Event；`kernel-log` 容器印出 kernel log | node-problem-detector v1.37.0；`kernel-log` 用 ai-agent 映像檔 0.1.15 | DaemonSet（privileged） | 20257（指標） |
 | VMAlertmanager | 告警分組和路由 | alertmanager v0.34.2 | StatefulSet | 9093 |
 | vmalert | 對 VMSingle 執行 recording rule 和告警規則 | vmalert v1.157.0 | Deployment | 8080 |
 | vmalert-logs | 對 VLSingle 執行 log 規則 | vmalert v1.157.0 | Deployment | 8080 |
@@ -132,15 +132,15 @@
 | vLLM | `http://<LLM_HOST>:8000/v1` |
 | Ollama | `http://<LLM_HOST>:11434/v1` |
 
-先建立一個工作目錄，後面所有檔案都放在這裡：
+先建立一個工作目錄，後面所有檔案都放在這裡。目錄名稱可以自己取，但**後面每個階段的指令都要在這個目錄裡執行**，因為指令裡的檔名都是相對路徑：
 
 ```bash
-$ mkdir -p ~/observability/dashboards && cd ~/observability
+$ mkdir -p ~/observability && cd ~/observability
 ```
 
-> 套用任何檔案之前，可以用這個指令確認沒有漏掉還沒換的值。沒有輸出才是對的：
+> 套用任何檔案之前，可以在工作目錄裡用這個指令確認沒有漏掉還沒換的值。沒有輸出才是對的：
 > ```bash
-> $ grep -rn -E '<(LLM_HOST|SMTP_USER|MAIL_TO)>' ~/observability
+> $ grep -rn -E '<(LLM_HOST|SMTP_USER|MAIL_TO)>' .
 > ```
 
 # 5. 放在 GitHub 的檔案
@@ -150,15 +150,14 @@ $ mkdir -p ~/observability/dashboards && cd ~/observability
 | 用在 | 檔案 | 版本 | 部署什麼 |
 |---|---|---|---|
 | 4.2 | `platform/kube-state-metrics.yaml` | commit `f9edb67` | kube-state-metrics v2.21.0 和它的 RBAC、Service |
-| 6.1 | `config/queries.toml`、`knowledge.md`、`runbook.md` | `v0.1.14` | ai-agent 的查詢範本、環境說明、修復手冊，組成 ConfigMap `ai-agent-config` |
-| 6.5 | `node-problem-detector/node-problem-detector.yaml` | `v0.1.14` | Node Problem Detector 的 DaemonSet、RBAC、VMPodScrape |
-| 6.7 | `scripts/check_connections.py` | `v0.1.14` | 不部署東西，只檢查 ai-agent 的五條連線 |
+| 6.1 | `config/queries.toml`、`knowledge.md`、`runbook.md` | `v0.1.15` | ai-agent 的查詢範本、環境說明、修復手冊，組成 ConfigMap `ai-agent-config` |
+| 6.5 | `node-problem-detector/node-problem-detector.yaml` | `v0.1.15` | Node Problem Detector 的 DaemonSet、RBAC、VMPodScrape |
 | 7.3 | `platform/vmrule-k8s.yaml`、`vmrule-apiserver.yaml`、`vmrule-node-exporter.yaml` | commit `f9edb67` | 面板要用的 recording rule，共 40 條 |
-| 7.4 | `alerting/vmrule-generic.yaml`、`vmrule-logs.yaml` | `v0.1.14` | 32 條告警規則，以及統計 error log 的規則 |
+| 7.4 | `alerting/vmrule-generic.yaml`、`vmrule-logs.yaml` | `v0.1.15` | 32 條告警規則，以及統計 error log 的規則 |
 | 8.5 | `perses/dashboards/` 裡的 23 個 YAML | commit `f9edb67` | Perses 的 23 個面板 |
-| 選用 C、D | `tests/faulty-apps.yaml`、`tests/node-kernel-error.yaml` | `v0.1.14` | 測試用的故障服務 |
+| 選用 C、D | `tests/faulty-apps.yaml`、`tests/node-kernel-error.yaml` | `v0.1.15` | 測試用的故障服務 |
 
-- 標 `v0.1.14` 的檔案是 ai-observability-agent 這個版本原本就有的，和 ai-agent 的映像檔版本一致。
+- 標 `v0.1.15` 的檔案是 ai-observability-agent 這個版本原本就有的，和 ai-agent 的映像檔版本一致。
 - 標 commit 的檔案是配合這份手冊新增的，還沒有包含在任何版本裡，所以固定在一個 commit。
 - 兩種網址的內容都不會變動。
 
@@ -1054,10 +1053,10 @@ ai-agent 的特性：
 
 > 這三個檔案都不要寫入密碼。
 
-這三個檔案放在 GitHub 的 [`config/`](https://github.com/cooloo9871/ai-observability-agent/tree/v0.1.14/config)。下載後直接做成 ConfigMap `ai-agent-config`：
+這三個檔案放在 GitHub 的 [`config/`](https://github.com/cooloo9871/ai-observability-agent/tree/v0.1.15/config)。下載後直接做成 ConfigMap `ai-agent-config`：
 
 ```bash
-$ for f in queries.toml knowledge.md runbook.md; do curl -fsSLO https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.14/config/$f; done
+$ for f in queries.toml knowledge.md runbook.md; do curl -fsSLO https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.15/config/$f; done
 
 $ nano knowledge.md        # 改成你的環境。原本的內容是「這是測試用的 Kubernetes lab」「儲存使用 local-path」兩行
 
@@ -1178,7 +1177,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: ai-agent
-          image: ghcr.io/cooloo9871/ai-observability-agent:0.1.14
+          image: ghcr.io/cooloo9871/ai-observability-agent:0.1.15
           envFrom:
             - configMapRef:
                 name: ai-agent-settings
@@ -1351,7 +1350,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: collector
-          image: ghcr.io/cooloo9871/ai-observability-agent:0.1.14
+          image: ghcr.io/cooloo9871/ai-observability-agent:0.1.15
           command: ["python", "/app/collector.py"]
           env:
             - name: CLUSTER_NAME
@@ -1382,7 +1381,7 @@ kernel log ─▶ kernel-log 容器 ─▶ stdout ─▶ VLAgent ─▶ VLSingle
 
 > 兩個容器都是 privileged，因為要讀 `/dev/kmsg`。
 
-manifest 不需要修改，6.6 會直接從 GitHub 套用：[`node-problem-detector/node-problem-detector.yaml`](https://github.com/cooloo9871/ai-observability-agent/blob/v0.1.14/node-problem-detector/node-problem-detector.yaml)。
+manifest 不需要修改，6.6 會直接從 GitHub 套用：[`node-problem-detector/node-problem-detector.yaml`](https://github.com/cooloo9871/ai-observability-agent/blob/v0.1.15/node-problem-detector/node-problem-detector.yaml)。
 它部署 ServiceAccount、ClusterRoleBinding（綁定 Kubernetes 內建的 `system:node-problem-detector`）、DaemonSet（`node-problem-detector:v1.37.0` 加上 `kernel-log` 容器）和 VMPodScrape，都在 `monitoring`。
 
 ## 6.6 部署
@@ -1392,18 +1391,18 @@ $ kubectl apply -f k8s-state-collector.yaml
 
 $ kubectl apply -f ai-agent.yaml
 
-$ kubectl apply -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.14/node-problem-detector/node-problem-detector.yaml
+$ kubectl apply -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.15/node-problem-detector/node-problem-detector.yaml
 
 $ kubectl -n monitoring rollout status deploy/k8s-state-collector
 $ kubectl -n monitoring rollout status deploy/ai-agent
 $ kubectl -n monitoring rollout status ds/node-problem-detector
 ```
 
-## 6.7 連線檢查用的腳本
+## 6.7 連線檢查
 
-這個腳本檢查 ai-agent 需要的五條連線。它不會寄信，也不會改任何東西。
+ai-agent 的映像檔裡有一個檢查腳本 `/app/check_connections.py`，檢查 ai-agent 需要的五條連線。它直接在 Pod 裡執行，不需要下載任何東西，也不需要連到網際網路。它不會寄信，也不會改任何東西。下面的「檢查」和階段 9 都會用到。
 
-腳本放在 GitHub：[`scripts/check_connections.py`](https://github.com/cooloo9871/ai-observability-agent/blob/v0.1.14/scripts/check_connections.py)。下面的指令把它下載後直接送進 ai-agent 的 Pod 裡執行，不會在你的機器上留下檔案。
+> 如果指令回 `can't open file '/app/check_connections.py'`，表示 Pod 用的映像檔比這份文件舊，裡面還沒有這個腳本。請確認 `ai-agent.yaml` 的 `image` 和 6.3 寫的一樣，再 `kubectl apply -f ai-agent.yaml`。
 
 ## 檢查
 
@@ -1438,7 +1437,7 @@ m2     XfsShutdown,CperHardwareErrorFatal,ReadonlyFilesystem,KernelDeadlock,Netw
 等一分鐘，讓第一批 K8s 狀態送進 VLSingle，再檢查五條連線：
 
 ```bash
-$ curl -fsSL https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.14/scripts/check_connections.py | kubectl -n monitoring exec -i deploy/ai-agent -- python -
+$ kubectl -n monitoring exec deploy/ai-agent -- python /app/check_connections.py
 OK    VictoriaMetrics: 131 pods
 OK    VictoriaLogs: receiving Kubernetes logs
 OK    Kubernetes state: receiving state from victoria-lab
@@ -1593,7 +1592,7 @@ alert-gmail-config   4s    operational
 
 ## 7.4 告警規則
 
-[`alerting/vmrule-generic.yaml`](https://github.com/cooloo9871/ai-observability-agent/blob/v0.1.14/alerting/vmrule-generic.yaml) 是通用的告警規則（VMRule `generic-alerts`，32 條告警），涵蓋所有 namespace，新服務部署後自動納入：
+[`alerting/vmrule-generic.yaml`](https://github.com/cooloo9871/ai-observability-agent/blob/v0.1.15/alerting/vmrule-generic.yaml) 是通用的告警規則（VMRule `generic-alerts`，32 條告警），涵蓋所有 namespace，新服務部署後自動納入：
 
 | 群組 | 告警 |
 |---|---|
@@ -1607,7 +1606,7 @@ alert-gmail-config   4s    operational
 | `generic.target` | `TargetDown` |
 | `generic.logs` | `LogErrorSpike` |
 
-[`alerting/vmrule-logs.yaml`](https://github.com/cooloo9871/ai-observability-agent/blob/v0.1.14/alerting/vmrule-logs.yaml)（VMRule `log-error-recording`）每分鐘統計各容器最近 5 分鐘的 error log 筆數，寫成指標 `log_errors:count5m`，上面的 `LogErrorSpike` 會用到。它帶有 `datasource: vlogs` 這個 label，所以只會由 vmalert-logs 執行。
+[`alerting/vmrule-logs.yaml`](https://github.com/cooloo9871/ai-observability-agent/blob/v0.1.15/alerting/vmrule-logs.yaml)（VMRule `log-error-recording`）每分鐘統計各容器最近 5 分鐘的 error log 筆數，寫成指標 `log_errors:count5m`，上面的 `LogErrorSpike` 會用到。它帶有 `datasource: vlogs` 這個 label，所以只會由 vmalert-logs 執行。
 
 五個檔案都不需要修改，直接從 GitHub 套用：
 
@@ -1618,9 +1617,9 @@ $ kubectl apply -f https://raw.githubusercontent.com/cooloo9871/ai-observability
 
 $ kubectl apply -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/f9edb67cc436610926844c4c5056d72c20b3bf5a/platform/vmrule-node-exporter.yaml
 
-$ kubectl apply -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.14/alerting/vmrule-generic.yaml
+$ kubectl apply -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.15/alerting/vmrule-generic.yaml
 
-$ kubectl apply -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.14/alerting/vmrule-logs.yaml
+$ kubectl apply -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.15/alerting/vmrule-logs.yaml
 ```
 
 ## 7.5 vmalert 和 vmalert-logs
@@ -1933,9 +1932,11 @@ $ percli get datasource -p demo
 
 > 21 個社群面板取自 perses/community-dashboards 的 commit `b9cc334`，著作權屬於 The Perses Authors，以 [Apache License 2.0](https://github.com/perses/community-dashboards/blob/main/LICENSE) 授權。每個檔案開頭都註明了來源和我們改了什麼，授權全文在 [`perses/dashboards/LICENSE`](https://github.com/cooloo9871/ai-observability-agent/blob/f9edb67cc436610926844c4c5056d72c20b3bf5a/perses/dashboards/LICENSE)。
 
-一個指令把 23 個檔案下載到 `~/observability/dashboards/`，確認數量後一次套用：
+在工作目錄裡建立 `dashboards` 資料夾，把 23 個檔案下載進去，確認數量後一次套用：
 
 ```bash
+$ mkdir -p dashboards
+
 $ curl -fsSL https://codeload.github.com/cooloo9871/ai-observability-agent/tar.gz/f9edb67cc436610926844c4c5056d72c20b3bf5a | tar -xz -C dashboards --strip-components=3 --wildcards '*/perses/dashboards/*.yaml'
 
 $ ls dashboards/*.yaml | wc -l
@@ -2056,7 +2057,7 @@ $ curl -s 'http://<NODE_IP>:30080/api/v1/query' --data-urlencode 'query=count by
 **4. 五條連線都正常**
 
 ```bash
-$ curl -fsSL https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.14/scripts/check_connections.py | kubectl -n monitoring exec -i deploy/ai-agent -- python -
+$ kubectl -n monitoring exec deploy/ai-agent -- python /app/check_connections.py
 OK    VictoriaMetrics: 131 pods
 OK    VictoriaLogs: receiving Kubernetes logs
 OK    Kubernetes state: receiving state from victoria-lab
@@ -2339,10 +2340,10 @@ INFO order 6 processed successfully
 | `web-front` | 映像檔 tag 不存在 |
 | `pay-worker` | Pod 正常執行，但 error log 暴增 |
 
-manifest 放在 GitHub：[`tests/faulty-apps.yaml`](https://github.com/cooloo9871/ai-observability-agent/blob/v0.1.14/tests/faulty-apps.yaml)。它建立 namespace `ai-agent-test` 和上表的五個 workload。
+manifest 放在 GitHub：[`tests/faulty-apps.yaml`](https://github.com/cooloo9871/ai-observability-agent/blob/v0.1.15/tests/faulty-apps.yaml)。它建立 namespace `ai-agent-test` 和上表的五個 workload。
 
 ```bash
-$ kubectl apply -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.14/tests/faulty-apps.yaml
+$ kubectl apply -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.15/tests/faulty-apps.yaml
 
 $ kubectl -n ai-agent-test get pod
 NAME                          READY   STATUS         RESTARTS      AGE
@@ -2361,10 +2362,10 @@ $ kubectl -n monitoring logs deploy/ai-agent -f
 
 在某一台節點的 kernel log 寫入一段假的錯誤訊息。它只是幾行 log，不影響節點。大約 3 分鐘後會收到 `NodeKernelError` 的分析信。
 
-manifest 放在 GitHub：[`tests/node-kernel-error.yaml`](https://github.com/cooloo9871/ai-observability-agent/blob/v0.1.14/tests/node-kernel-error.yaml)。它在 `default` 建立一個 privileged 的 Pod `node-kernel-error-test`，把幾行假的錯誤訊息寫進 `/dev/kmsg`。
+manifest 放在 GitHub：[`tests/node-kernel-error.yaml`](https://github.com/cooloo9871/ai-observability-agent/blob/v0.1.15/tests/node-kernel-error.yaml)。它在 `default` 建立一個 privileged 的 Pod `node-kernel-error-test`，把幾行假的錯誤訊息寫進 `/dev/kmsg`。
 
 ```bash
-$ kubectl apply -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.14/tests/node-kernel-error.yaml
+$ kubectl apply -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.15/tests/node-kernel-error.yaml
 ```
 
 要自己看某一台節點的 kernel log：
@@ -2377,10 +2378,12 @@ $ kubectl -n monitoring logs <pod> -c kernel-log --tail=50
 ## 清除選用驗證
 
 ```bash
-$ kubectl delete -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.14/tests/node-kernel-error.yaml --ignore-not-found
-$ kubectl delete -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.14/tests/faulty-apps.yaml --ignore-not-found
-$ kubectl delete -f promgo-rules.yaml -f promgo-scrape.yaml -f promgo-app.yaml --ignore-not-found
-$ kubectl delete -f log-app.yaml --ignore-not-found
+$ kubectl delete -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.15/tests/node-kernel-error.yaml --ignore-not-found
+$ kubectl delete -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.15/tests/faulty-apps.yaml --ignore-not-found
+$ kubectl -n monitoring delete vmrule promgo-rules --ignore-not-found
+$ kubectl -n default delete vmservicescrape promgo --ignore-not-found
+$ kubectl -n default delete deployment dep-promgo dep-logapp --ignore-not-found
+$ kubectl -n default delete service svc-promgo --ignore-not-found
 ```
 
 > 其他情境範例可以參考：https://github.com/robusta-dev/kubernetes-demos
@@ -2424,35 +2427,210 @@ $ kubectl delete -f log-app.yaml --ignore-not-found
 
 # 附錄 C：移除平台
 
-需要整個移除時，照部署的相反順序：
+照部署的相反順序移除。這裡的指令都用資源名稱，不需要當初的 YAML 檔，在任何目錄都能執行。
+
+**開始之前先決定資料要不要留。** 平台的資料在三個 PVC 裡，下面三種動作會把資料刪掉，而且無法復原：
+
+| 資料 | PVC | 什麼動作會刪掉它 |
+|---|---|---|
+| Perses 的 project、datasource、面板 | `perses` | C.2 的 `helm uninstall perses`。這個 PVC 是 chart 的一部分，會**立刻**跟著刪除 |
+| 指標 | `vmsingle-vmsingle` | `kubectl delete pvc`，或刪除 `monitoring` namespace |
+| log 和 K8s 狀態 | `vlsingle-vlsingle` | `kubectl delete pvc`，或刪除 `monitoring` namespace |
+
+- 刪除 VMSingle、VLSingle 本身**不會**刪掉它們的 PVC。這兩個 PVC 平常有指向 VMSingle、VLSingle 的 ownerReference，但 Operator 在刪除時會先把它拿掉，讓 PVC 留下來。這是這份文件使用的 Operator v0.76.0 的行為，其他版本請先在 C.1 做好保護再刪。
+- PVC 被刪掉以後資料還在不在，要看 PV 的 `RECLAIM POLICY`（`kubectl get pv`）。`Delete` 是 `local-path` 的預設值，PV 和節點上的資料會一起刪除；`Retain` 則會留下來。
+
+所以有兩條路徑，請先選一條：
+
+| 路徑 | 要做的章節 | 結果 |
+|---|---|---|
+| 保留資料 | C.1 → C.2 → C.4 | 服務都移除，三份資料都還在，之後可以照 C.5 接回去或刪掉 |
+| 全部刪除 | C.2 → C.3 → C.4 | 服務和資料都刪除 |
+
+有做過「選用驗證」的話，兩條路徑都要先做「清除選用驗證」那一節。
+
+## C.1 只有「保留資料」要做：把三個 PV 改成 Retain
+
+**一定要在 C.2 之前做**，否則 C.2 的第一個指令就會刪掉 Perses 的資料。
 
 ```bash
-$ cd ~/observability
+$ for c in vmsingle-vmsingle vlsingle-vlsingle perses; do kubectl patch pv "$(kubectl -n monitoring get pvc $c -o jsonpath='{.spec.volumeName}')" -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'; done
 
-# 階段 8
+$ kubectl get pv | grep monitoring/
+pvc-41cd35b0-d8df-4d80-8221-5381df32ce66   20Gi   RWO   Retain   Bound   monitoring/vlsingle-vlsingle   local-path   <unset>   5m
+pvc-44e19ae7-db66-42f7-963d-f28f1314c571   1Gi    RWO   Retain   Bound   monitoring/perses              local-path   <unset>   5m
+pvc-07ad3be6-e281-45b2-bce6-2a8a279224d3   50Gi   RWO   Retain   Bound   monitoring/vmsingle-vmsingle   local-path   <unset>   5m
+```
+
+三行的第四欄都是 `Retain` 才能繼續。VMSingle、VLSingle 的 PVC 在 C.2 本來就會留下，這裡一起改是多一層保護：之後即使誤刪 PVC 或 namespace，資料也還在。
+
+## C.2 移除服務
+
+兩條路徑都要做。**`VM*`、`VL*` 資源一定要在 Operator 還在執行時刪除**，所以 Operator 排在最後。
+
+```bash
+# 階段 8。注意：PVC perses 會跟著刪除。要保留資料的話，先確認已經做完 C.1
 $ helm -n monitoring uninstall perses
 
 # 階段 7
-$ kubectl delete -f vmalert.yaml -f vmalert-logs.yaml
+$ kubectl -n monitoring delete vmalert vmalert vmalert-logs
 $ kubectl -n monitoring delete vmrule kubernetes-mixin-recording apiserver-recording node-exporter-recording generic-alerts log-error-recording
-$ kubectl delete -f vmalertmanagerconfig.yaml -f vmalertmanager.yaml
+$ kubectl -n monitoring delete vmalertmanagerconfig alert-gmail-config
+$ kubectl -n monitoring delete vmalertmanager vmalertmanager
 
 # 階段 6
-$ kubectl delete -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.14/node-problem-detector/node-problem-detector.yaml
-$ kubectl delete -f ai-agent.yaml -f k8s-state-collector.yaml -f ai-agent-settings.yaml
-$ kubectl -n monitoring delete configmap ai-agent-config
+$ kubectl -n monitoring delete daemonset,serviceaccount,vmpodscrape node-problem-detector
+$ kubectl delete clusterrolebinding node-problem-detector
+$ kubectl -n monitoring delete deployment,service,networkpolicy,serviceaccount,vmservicescrape ai-agent
+$ kubectl -n monitoring delete deployment,serviceaccount k8s-state-collector
+$ kubectl delete clusterrole,clusterrolebinding k8s-state-collector-readonly
+$ kubectl -n monitoring delete configmap ai-agent-config ai-agent-settings k8s-state-collector-settings
 
-# 階段 5、4、3
-$ kubectl delete -f vlagent.yaml
-$ kubectl delete -f etcd-scrape.yaml -f controlplane-scrape.yaml -f apiserver-scrape.yaml
-$ kubectl delete -f vmnode-probes.yaml -f vmnode-kubelet.yaml -f vmnode-cadvisor.yaml
-$ kubectl delete -f node-scrape.yaml -f node-exporter.yaml -f ksm-scrape.yaml
-$ kubectl delete -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/f9edb67cc436610926844c4c5056d72c20b3bf5a/platform/kube-state-metrics.yaml
-$ kubectl delete -f vmagent.yaml -f vlsingle.yaml -f vmsingle.yaml
+# 階段 5
+$ kubectl -n monitoring delete vlagent vlagent
 
-# 階段 2、1（刪除 namespace 時，PVC 和裡面的資料會一起刪除）
+# 階段 4
+$ kubectl -n kube-system delete vmservicescrape etcd kube-controller-manager kube-scheduler
+$ kubectl -n kube-system delete service etcd-metrics kube-controller-manager-metrics kube-scheduler-metrics
+$ kubectl -n default delete vmservicescrape kube-apiserver
+$ kubectl -n monitoring delete vmnodescrape kubelet kubelet-cadvisor kubelet-probes
+$ kubectl -n monitoring delete daemonset,service,vmservicescrape node-exporter
+$ kubectl -n monitoring delete deployment,service,serviceaccount,vmservicescrape kube-state-metrics
+$ kubectl delete clusterrole,clusterrolebinding kube-state-metrics
+$ kubectl -n monitoring delete vmagent vmagent
+
+# 階段 3。兩個 PVC 會留下來
+$ kubectl -n monitoring delete vlsingle vlsingle
+$ kubectl -n monitoring delete vmsingle vmsingle
+```
+
+移除 Operator 之前，確認叢集裡已經沒有任何 `VM*`、`VL*` 資源。**沒有輸出才能繼續**：
+
+```bash
+$ for r in $(kubectl get crd -o name | grep operator.victoriametrics.com | cut -d/ -f2); do kubectl get $r -A --no-headers -o custom-columns=KIND:.kind,NAMESPACE:.metadata.namespace,NAME:.metadata.name 2>/dev/null; done
+```
+
+剛刪完的前幾秒，可能還會列出 Operator 自己建立的 `VMServiceScrape`（`vmsingle-vmsingle`、`vlsingle-vlsingle`），等幾秒再執行一次就會消失。其他的輸出，如果是上面漏掉的，先刪掉它。如果是別人建立的，請先和對方確認：Operator 移除後，這些資源還在，但不會再有東西去執行它們。
+
+```bash
+# 階段 2
 $ helm -n monitoring uninstall vmo
+$ kubectl -n monitoring delete lease 57410f0d.victoriametrics.com --ignore-not-found
+
+$ kubectl -n monitoring get all
+No resources found in monitoring namespace.
+
+$ kubectl -n monitoring get pvc
+```
+
+`helm uninstall vmo` 不會刪除 27 個 CRD，也不會刪除 Operator 選 leader 用的 Lease，所以 Lease 要另外刪。`kubectl -n monitoring get all` 剛開始可能還看得到 `Terminating` 的 Pod，等它們結束就是空的。這時 `kubectl -n monitoring get pvc` 應該還看得到 `vmsingle-vmsingle` 和 `vlsingle-vlsingle`，兩個都是 `Bound`。
+
+## C.3 只有「全部刪除」要做：刪除資料
+
+注意：這一步之後，指標和 log 無法復原。
+
+```bash
+$ kubectl -n monitoring delete pvc vmsingle-vmsingle vlsingle-vlsingle
+
+$ kubectl get pv | grep monitoring/
+```
+
+等幾秒再執行第二個指令。沒有輸出，表示三個 PV 和節點上的資料都已經刪除。如果還有 PV 留著（狀態是 `Released`），表示它的 `RECLAIM POLICY` 是 `Retain`，請照 C.5 的「刪除」處理。
+
+## C.4 其他留下來的東西
+
+下面每一項都可以保留。要刪的話，請先看每一項的說明。
+
+**兩個 Secret**（Gmail 應用程式密碼和 LLM 的 API key）。之後還要重新部署就留著：
+
+```bash
+$ kubectl -n monitoring delete secret alertmanager-gmail-auth ai-agent-llm
+```
+
+**27 個 CRD**。注意：刪除 CRD 會同時刪掉叢集裡所有 namespace 中這些種類的資源。C.2 的檢查沒有輸出，才可以刪：
+
+```bash
+$ kubectl get crd -o name | grep operator.victoriametrics.com | xargs kubectl delete
+```
+
+**`monitoring` namespace**。注意：刪除 namespace 會刪掉裡面所有東西，包含 PVC。請先列出裡面還有什麼：
+
+```bash
+$ kubectl api-resources --verbs=list --namespaced -o name | grep -v events | xargs -n1 kubectl -n monitoring get --ignore-not-found --show-kind --no-headers 2>/dev/null
+```
+
+- `configmap/kube-root-ca.crt` 和 `serviceaccount/default` 是每個 namespace 都有的，可以忽略。
+- 出現其他不是這份文件建立的東西，表示這個 namespace 還有別人在用，**不要刪除 namespace**。
+- 走「保留資料」路徑時，PVC `vmsingle-vmsingle`、`vlsingle-vlsingle` 會跟著 namespace 一起刪除。做過 C.1 的話資料仍然留在 PV 裡，但之後要照 C.5 Perses 的做法才能接回去，所以建議保留 namespace。
+
+```bash
 $ kubectl delete namespace monitoring
 ```
 
-階段 0 對 control plane 的設定不需要還原。
+**Node condition**。Node Problem Detector 在每個節點上寫的 `KernelDeadlock`、`ReadonlyFilesystem`、`XfsShutdown`、`CperHardwareErrorFatal` 會留在 Node 上，之後不再更新。它們不影響節點和排程，可以不管。要清掉必須逐一修改每個 Node 的 status，這份文件不提供指令。
+
+**其他**。階段 0 對 control plane 的設定不需要還原。工作機上的 `percli`、Helm 的 `vm` 和 `perses` 兩個 repo、工作目錄裡的檔案，都不影響叢集，要不要刪除都可以。
+
+## C.5 保留下來的資料：之後接回去，或刪除
+
+做完「保留資料」路徑後，三個 PV 的狀態如下：
+
+```bash
+$ kubectl get pv | grep monitoring/
+pvc-41cd35b0-d8df-4d80-8221-5381df32ce66   20Gi   RWO   Retain   Bound      monitoring/vlsingle-vlsingle   local-path   <unset>   9m
+pvc-44e19ae7-db66-42f7-963d-f28f1314c571   1Gi    RWO   Retain   Released   monitoring/perses              local-path   <unset>   9m
+pvc-07ad3be6-e281-45b2-bce6-2a8a279224d3   50Gi   RWO   Retain   Bound      monitoring/vmsingle-vmsingle   local-path   <unset>   9m
+```
+
+**接回去：VMSingle、VLSingle。** 不需要額外動作。重新做階段 2 和階段 3 時，Operator 會直接使用同名的 PVC。
+
+**接回去：Perses。** PVC 已經不在，要在階段 8.1 的 `helm install` **之前**，把 PV 釋放出來，再建立一個指向它的 PVC。PVC 要帶 Helm 的標記，否則 `helm install` 會因為 PVC 已經存在而失敗。把 `<PV>` 換成上面 `monitoring/perses` 那一行的名稱，`storageClassName` 換成你的 StorageClass：
+
+```bash
+$ kubectl patch pv <PV> --type json -p '[{"op":"remove","path":"/spec/claimRef"}]'
+```
+
+建立 `perses-pvc.yaml`：
+
+```yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: perses
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/managed-by: Helm
+  annotations:
+    meta.helm.sh/release-name: perses
+    meta.helm.sh/release-namespace: monitoring
+spec:
+  storageClassName: local-path
+  volumeName: <PV>
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+```
+
+```bash
+$ kubectl apply -f perses-pvc.yaml
+```
+
+**刪除。** 注意：資料無法復原。把 PV 改回 `Delete`，再刪掉還在的 PVC。狀態是 `Released` 的 PV 改回 `Delete` 後會自己消失：
+
+```bash
+$ for pv in $(kubectl get pv --no-headers | awk '$6 ~ "^monitoring/(vmsingle-vmsingle|vlsingle-vlsingle|perses)$" {print $1}'); do kubectl patch pv $pv -p '{"spec":{"persistentVolumeReclaimPolicy":"Delete"}}'; done
+
+$ kubectl -n monitoring delete pvc vmsingle-vmsingle vlsingle-vlsingle --ignore-not-found
+
+$ kubectl get pv | grep monitoring/
+```
+
+等幾秒再執行最後一個指令。沒有輸出，表示資料都已經刪除。
+
+## C.6 這個附錄驗證過的範圍
+
+- **測試叢集**：一個用完就刪的單節點叢集（kind，Kubernetes v1.35.0，`local-path` provisioner），照這份文件部署階段 1 到 8.1 之後，把這個附錄的指令照原樣執行，兩條路徑各做一次。「刪除 VMSingle、VLSingle 後 PVC 會留下」「Perses 的 PVC 接回去」「`Released` 的 PV 改回 `Delete` 會自己消失」都是在這裡確認的。
+- **我們的 lab**（6 個節點）：實際移除過一次平台並保留資料。確認了 `helm uninstall perses` 會立刻刪掉 PVC、PV 改成 `Retain` 後資料還在、`helm uninstall vmo` 會留下 CRD 和 Lease、Node condition 會留下，以及其他 namespace 的工作負載不受影響。lab 當時是用另一種方式安裝的，資源名稱和這份文件不完全相同，而且刪除 VMSingle、VLSingle 時加了 `--cascade=orphan`，所以 C.2 的指令沒有在 lab 上照原樣執行。lab 的 CRD、Secret、namespace 都保留，沒有執行 C.4 的刪除指令。
+- **沒有驗證**：`local-path` 以外的儲存驅動；多節點叢集上照這個附錄從頭到尾執行；清除 Node condition。測試叢集的 Node Problem Detector 沒有成功啟動，所以 Node condition 留下這件事只在 lab 上看過。
