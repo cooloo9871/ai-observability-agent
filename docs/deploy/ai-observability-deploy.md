@@ -24,7 +24,9 @@
 
 # 1. 架構與資料流
 
-![AI 可觀測平台架構圖](https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/f9edb67cc436610926844c4c5056d72c20b3bf5a/docs/deploy/architecture.png)
+![AI 可觀測平台架構圖](https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/87968c51fe4ac4d84f0881f5f0bd20cfaf691f08/docs/deploy/architecture.png)
+
+白底實線的方塊是平台的 Pod，綠色的是本專案提供的 Pod。灰底虛線的方塊不是平台的 Pod，而是叢集本身、資料來源或叢集外的服務。左邊的「ai-agent 的 /metrics」和右邊的 ai-agent 是同一個 Pod。
 
 圖上的編號對應下面的步驟：
 
@@ -46,7 +48,8 @@
 
 - ai-agent 不讀 K8s API 上的資源。它只讀 API server 的 OpenAPI schema，用來檢查信裡建議的指令欄位對不對。
 - 除了告警，ai-agent 每小時也會主動巡檢一次。
-- Perses 是面板，從 VMSingle 和 VLSingle 讀資料，不在告警流程內，所以圖上沒有畫。
+- Perses 是面板，從 VMSingle 和 VLSingle 讀資料（圖上的虛線），使用者用瀏覽器看。它不在告警流程內，所以沒有編號。
+- VictoriaMetrics Operator 依照 VM*、VL* 這些資源，建立並管理對應的 Pod。它不在資料流內，所以圖上沒有連線，也沒有編號。
 
 > **第 10 步的告警**名稱都以 `AIAgent` 開頭，共五種：
 >
