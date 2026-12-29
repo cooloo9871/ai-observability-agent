@@ -2411,7 +2411,7 @@ $ kubectl -n default delete service svc-promgo --ignore-not-found
 | `FAIL LLM`，「did not call the tool」 | 模型不支援 tool calling，換一個模型 |
 | `FAIL Kubernetes state` | k8s-state-collector 沒有執行、連不到 VLSingle，或它的 `CLUSTER_NAME` 和 `vmagent.yaml` 的 `cluster` 不一樣 |
 | `FAIL SMTP` | 要用應用程式密碼，不是 Gmail 的登入密碼 |
-| 告警有觸發，但沒有收到信 | 先確認 7.1 的兩個設定是 `true`，再看 ai-agent 的 log。出現「不需處理，不寄信」代表 AI 判斷不需要處理。log 沒有紀錄時查指標 `ai_agent_alerts_skipped_total`，有增加代表是 D.5 的「同一件事已經寄過」或「namespace 被排除」（0.1.15 之後的版本，log 也會有一行「略過告警」）。其他情況見附錄 D.5 |
+| 告警有觸發，但沒有收到信 | 先確認 7.1 的兩個設定是 `true`，再看 ai-agent 的 log。出現「不需處理，不寄信」代表 AI 判斷不需要處理；出現「略過告警」代表是 D.5 的「同一件事已經寄過」或「namespace 被排除」。其他情況見附錄 D.5 |
 | ai-agent 明明在執行，卻收到 `AIAgentDown` | VMAgent 沒有抓到 ai-agent。確認 `vmagent.yaml` 有 `selectAllByDefault: true` |
 | 收到 `AIAgentLLMDown` | 原因寫在信裡。確認 `LLM_URL`、`LLM_MODEL` 和 Secret `ai-agent-llm` |
 | ai-agent 壞了，卻沒有收到 `AIAgent*` 的信 | `vmalertmanagerconfig.yaml` 的信箱沒有換成你的，或 SMTP 帳號不能用了。用 `kubectl -n monitoring get vmalertmanagerconfig alert-gmail-config -o yaml` 確認 |
