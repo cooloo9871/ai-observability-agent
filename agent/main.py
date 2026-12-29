@@ -51,11 +51,28 @@ class Batcher:
 batches = Batcher(settings.BATCH_SECONDS)
 llm = {"up": None, "at": None, "error": ""}   # 最近一次 LLM 檢查的結果；at 是 None 代表檢查沒有啟用
 analyzing = threading.Event()
+SKIP_LOG_SECONDS = 3600
+SKIP_LOG_NAMES = ("pod", "deployment", "statefulset", "daemonset", "job_name", "persistentvolumeclaim", "service",
+                  "horizontalpodautoscaler", "container", "node", "instance")
+skip_logged, skip_lock = {}, threading.Lock()   # 略過的告警上次寫 log 的時間
 
 
 def excluded(labels):
     """EXCLUDE_NAMESPACES 支援萬用字元，例如 test-*。"""
     return any(fnmatch.fnmatchcase(labels.get("namespace") or "", p) for p in settings.EXCLUDE_NAMESPACES)
+
+
+def log_skip(labels, reason):
+    """略過告警時留一行 log。Alertmanager 會重送還在觸發的告警，同一個告警一小時內只寫一次。"""
+    now, key = time.monotonic(), json.dumps(labels, sort_keys=True)
+    with skip_lock:
+        for k in [k for k, at in skip_logged.items() if now - at >= SKIP_LOG_SECONDS]:
+            del skip_logged[k]
+        if key in skip_logged:
+            return
+        skip_logged[key] = now
+    name = next((labels[k] for k in SKIP_LOG_NAMES if labels.get(k)), "")
+    log.info("略過告警 alert=%s target=%s reason=%s", labels.get("alertname"), "/".join(x for x in (where(labels), name) if x) or "-", reason)
 
 
 def accept(payload):
@@ -66,8 +83,10 @@ def accept(payload):
         if a.get("status") != "firing":
             continue
         stats["alerts_received"] += 1
-        if excluded(lb) or known.known(lb):
+        skip = "namespace 被排除" if excluded(lb) else "同一件事已處理過" if known.known(lb) else ""
+        if skip:
             stats["alerts_skipped"] += 1
+            log_skip(lb, skip)
             continue
         batches.add({**a, "labels": lb})
         n += 1
@@ -230,7 +249,10 @@ def handle(alerts):
 
 
 def _handle(alerts):
-    alerts = [a for a in alerts if not known.known(a["labels"])]   # 等待期間可能已被其他事件涵蓋
+    for a in alerts:
+        if known.known(a["labels"]):   # 等待期間可能已被其他事件涵蓋
+            log_skip(a["labels"], "同一件事已處理過")
+    alerts = [a for a in alerts if not known.known(a["labels"])]
     alerts = drop_gone(alerts)
     if not alerts:
         return

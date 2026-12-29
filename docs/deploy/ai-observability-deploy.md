@@ -230,6 +230,18 @@ LISTEN 0      4096               *:2381             *:*
 
 三個 port 都要是 `*`，不能是 `127.0.0.1`。
 
+沒辦法登入每一台節點時，改用 kubectl 檢查：
+
+```bash
+# 應該是 control plane 節點數的兩倍
+$ kubectl -n kube-system get pod -l 'component in (kube-controller-manager,kube-scheduler)' -o yaml | grep -c -- '- --bind-address=0.0.0.0'
+6
+
+# 應該等於 control plane 節點數
+$ kubectl -n kube-system get pod -l component=etcd -o yaml | grep -c -- '- --listen-metrics-urls=http://0.0.0.0:2381'
+3
+```
+
 ---
 
 # 階段 1：Namespace 與 Secret
@@ -248,6 +260,7 @@ metadata:
 ```
 
 ```bash
+# namespace 已經存在就跳過這一步
 $ kubectl apply -f namespace.yaml
 namespace/monitoring created
 ```
@@ -276,7 +289,7 @@ ai-agent 和 VMAlertmanager 都用 Gmail 的 SMTP 寄信，需要一組 Google �
 
 ## 1.3 建立兩個 Secret
 
-密碼用 `read` 輸入，不會留在 shell 的歷史紀錄裡。
+密碼用 `read` 輸入，不會留在 shell 的歷史紀錄裡。Secret 已經存在（例如移除平台時留下的）就跳過這一步，直接做下面的檢查。
 
 ```bash
 # Gmail 應用程式密碼：16 個字元，不要有空格
@@ -482,6 +495,8 @@ $ kubectl -n monitoring get vmagent
 NAME      SHARDS COUNT   REPLICA COUNT   STATUS        AGE
 vmagent   1                              operational   30s
 ```
+
+> 剛套用時 `STATUS` 可能是空白或 `expanding`，等幾十秒再查一次。4.4、4.5 的檢查也一樣。
 
 > Operator 會自動幫它管理的元件（VMSingle、VMAgent、VLSingle，以及之後的 vmalert、VMAlertmanager）建立 `VMServiceScrape`，幫 VLAgent 建立 `VMPodScrape`。這些不用自己寫。
 
@@ -901,7 +916,7 @@ kube-scheduler            12s   operational
 
 ## 檢查
 
-等一分鐘，再查每個 `job` 有幾個目標是正常的：
+等 2 到 3 分鐘，再查每個 `job` 有幾個目標是正常的：
 
 ```bash
 $ curl -s 'http://<NODE_IP>:30080/api/v1/query' --data-urlencode 'query=count by (job) (up == 1)' | jq -r '.data.result[] | "\(.metric.job)\t\(.value[1])"' | sort
@@ -921,8 +936,10 @@ vmsingle-vmsingle	1
 ```
 
 * `cadvisor`、`kubelet`、`kubelet-probes`、`node-exporter` 的數字要等於節點數（我們是 6）。
-* `etcd`、`kube-apiserver`、`kube-controller-manager`、`kube-scheduler` 的數字要等於 control plane 節點數（我們是 3）。少了任何一個，回去檢查階段 0。
+* `etcd`、`kube-apiserver`、`kube-controller-manager`、`kube-scheduler` 的數字要等於 control plane 節點數（我們是 3）。
+* 數字比較少，但 `up == 0` 查不到東西，代表目標還沒全部被發現，再等一分鐘。查得到才回去檢查階段 0。
 * `kube-state-metrics` 是 2，因為它有兩個 port。
+* 叢集裡原本就有 VMServiceScrape、VMPodScrape，或 prometheus-operator 的 ServiceMonitor、PodMonitor（Operator 會自動轉換）時，清單會多出它們的 `job`；原有的 VMRule 也會被 vmalert 執行，出現在階段 7 的清單。這是 `selectAllByDefault` 的結果。
 
 確認每筆指標都帶有叢集名稱：
 
@@ -1795,6 +1812,8 @@ resources:
 ```bash
 $ helm install perses perses/perses --version 0.24.1 -n monitoring -f perses-values.yaml
 
+$ kubectl -n monitoring rollout status sts/perses
+
 $ kubectl -n monitoring get pod -l app.kubernetes.io/name=perses
 NAME       READY   STATUS    RESTARTS   AGE
 perses-0   2/2     Running   0          60s
@@ -1805,7 +1824,7 @@ perses-0   2/2     Running   0          60s
 在你的工作機上安裝，版本要和 Perses 一樣：
 
 ```bash
-$ curl -L -o perses.tar.gz https://github.com/perses/perses/releases/download/v0.55.1/perses_0.55.1_linux_amd64.tar.gz; tar xzf perses.tar.gz
+$ curl -L -o perses.tar.gz https://github.com/perses/perses/releases/download/v0.55.1/perses_0.55.1_linux_amd64.tar.gz; tar xzf perses.tar.gz percli; rm perses.tar.gz
 
 $ sudo mv ./percli /usr/local/bin/
 
@@ -2020,6 +2039,9 @@ vlagent-vlagent         6         6         6       6            6           <no
 
 ```bash
 $ kubectl get vmsingle,vmagent,vmalert,vmalertmanager,vmalertmanagerconfig,vmrule,vmservicescrape,vmpodscrape,vmnodescrape,vlagent -A
+
+# VLSingle 預設不顯示狀態，要另外查
+$ kubectl -n monitoring get vlsingle -o custom-columns=NAME:.metadata.name,STATUS:.status.updateStatus
 ```
 
 `STATUS` 欄不能出現 `failed`，`SYNC ERROR` 欄要是空的。
@@ -2380,11 +2402,12 @@ $ kubectl -n default delete service svc-promgo --ignore-not-found
 | `FAIL LLM`，「did not call the tool」 | 模型不支援 tool calling，換一個模型 |
 | `FAIL Kubernetes state` | k8s-state-collector 沒有執行、連不到 VLSingle，或它的 `CLUSTER_NAME` 和 `vmagent.yaml` 的 `cluster` 不一樣 |
 | `FAIL SMTP` | 要用應用程式密碼，不是 Gmail 的登入密碼 |
-| 告警有觸發，但沒有收到信 | 先確認 7.1 的兩個設定是 `true`，再看 ai-agent 的 log。出現「不需處理，不寄信」代表 AI 判斷不需要處理。其他不寄信的情況見附錄 D.5 |
+| 告警有觸發，但沒有收到信 | 先確認 7.1 的兩個設定是 `true`，再看 ai-agent 的 log。出現「不需處理，不寄信」代表 AI 判斷不需要處理。log 沒有紀錄時查指標 `ai_agent_alerts_skipped_total`，有增加代表是 D.5 的「同一件事已經寄過」或「namespace 被排除」（0.1.15 之後的版本，log 也會有一行「略過告警」）。其他情況見附錄 D.5 |
 | ai-agent 明明在執行，卻收到 `AIAgentDown` | VMAgent 沒有抓到 ai-agent。確認 `vmagent.yaml` 有 `selectAllByDefault: true` |
 | 收到 `AIAgentLLMDown` | 原因寫在信裡。確認 `LLM_URL`、`LLM_MODEL` 和 Secret `ai-agent-llm` |
 | ai-agent 壞了，卻沒有收到 `AIAgent*` 的信 | `vmalertmanagerconfig.yaml` 的信箱沒有換成你的，或 SMTP 帳號不能用了。用 `kubectl -n monitoring get vmalertmanagerconfig alert-gmail-config -o yaml` 確認 |
 | control plane 的 `up` 是 0 或沒有資料 | 階段 0 沒有在每一台 control plane 節點都做 |
+| 想改信裡顯示的叢集名稱 | `vmagent.yaml` 的 `externalLabels.cluster` 和 `ai-agent-settings.yaml` 的兩個 `CLUSTER_NAME` 要一起改，`kubectl apply -f` 後執行下面那行 `rollout restart`。舊名稱會暫時被當成失聯的叢集：5 到 10 分鐘後觸發 `ClusterMetricsMissing`（約 1 小時後解除），約 15 分鐘後觸發 `K8sStateStale`，連線檢查的 `Kubernetes state` 也會是 `FAIL`（這兩項 24 小時後恢復），可能各收到一封信。還沒修好的問題會用新名稱再寄一次。面板的舊資料留在舊名稱下 |
 | 面板全部沒有資料 | `vmagent.yaml` 的 `externalLabels.cluster` 沒有設定，或階段 7 的 recording rule 還沒有值 |
 
 > 這份文件的原則是每個檔案只套用一次。如果建檔時填錯值，需要事後修正，請改好檔案再 `kubectl apply -f` 一次；改的是 `ai-agent-settings.yaml`、ConfigMap `ai-agent-config` 或 Secret 時，還要執行 `kubectl -n monitoring rollout restart deploy/ai-agent deploy/k8s-state-collector`，Pod 才會讀到新的值。

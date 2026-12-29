@@ -152,3 +152,59 @@ tests:
             exp_annotations:
               summary: 'AI agent 的告警一直沒有處理完'
               description: '等待分析的告警已經連續 30 分鐘沒有清空（目前 1 組），新的告警信會延遲。 可能是告警太多，或 agent 卡住。查看它正在做什麼：kubectl -n monitoring logs deploy/ai-agent --tail=50'
+
+  # 以下三個測試的時間從 2000-01-01（946684800）起算：kube_pod_created 是 944956800 代表 Pod 在 20 天前建立
+  - name: 資料庫清空或叢集改名後，agent 很久以前的失敗次數不通知
+    interval: 5m
+    input_series:
+      - series: 'ai_agent_analysis_failed_total{cluster="new-name", namespace="monitoring", pod="ai-agent-a"}'
+        values: '5x600'
+      - series: 'ai_agent_mail_failed_total{cluster="new-name", namespace="monitoring", pod="ai-agent-a"}'
+        values: '3x600'
+      - series: 'kube_pod_created{cluster="new-name", namespace="monitoring", pod="ai-agent-a"}'
+        values: '944956800x600'
+    alert_rule_test:
+      - { eval_time: 10m, groupname: ai-agent, alertname: AIAgentMailFailing, exp_alerts: [] }
+      - { eval_time: 50m, groupname: ai-agent, alertname: AIAgentMailFailing, exp_alerts: [] }
+      - { eval_time: 10m, groupname: ai-agent, alertname: AIAgentAnalysisFailing, exp_alerts: [] }
+      - { eval_time: 11h, groupname: ai-agent, alertname: AIAgentAnalysisFailing, exp_alerts: [] }
+      - { eval_time: 47h, groupname: ai-agent, alertname: AIAgentAnalysisFailing, exp_alerts: [] }
+
+  - name: agent 重啟後、第一次抓到指標前就寄信失敗，也會通知，1 小時後解除
+    interval: 1m
+    input_series:
+      - series: 'ai_agent_mail_failed_total{cluster="lab", namespace="monitoring", pod="ai-agent-b"}'
+        values: '_x11 1x80'
+      - series: 'kube_pod_created{cluster="lab", namespace="monitoring", pod="ai-agent-b"}'
+        values: '_x11 946685400x80'            # 第 10 分鐘建立
+    alert_rule_test:
+      - eval_time: 14m
+        groupname: ai-agent
+        alertname: AIAgentMailFailing
+        exp_alerts:
+          - exp_labels: { cluster: lab, severity: critical }
+            exp_annotations:
+              summary: 'AI agent 寄信失敗，有告警沒有通知到人'
+              description: '過去 1 小時有 1 封分析結果重試 3 次都寄不出去。 查看原因：kubectl -n monitoring logs deploy/ai-agent | grep "寄信失敗" 注意：這封通知和 agent 如果用同一個 SMTP 帳號，帳號或密碼失效時連這封也收不到。'
+      - { eval_time: 75m, groupname: ai-agent, alertname: AIAgentMailFailing, exp_alerts: [] }
+
+  - name: 分析一天只失敗一次，第二次發生在 Pod 重啟後、第一次抓到指標前，也算一次
+    interval: 5m
+    input_series:
+      - series: 'ai_agent_analysis_failed_total{cluster="lab", namespace="monitoring", pod="ai-agent-a"}'
+        values: '0x12 1x131 stale'            # 第 1 小時失敗，第 12 小時 Pod 重啟
+      - series: 'ai_agent_analysis_failed_total{cluster="lab", namespace="monitoring", pod="ai-agent-b"}'
+        values: '_x145 1x600'                 # 第一筆就是 1
+      - series: 'kube_pod_created{cluster="lab", namespace="monitoring", pod="ai-agent-b"}'
+        values: '_x145 946728000x600'         # 第 12 小時建立
+    alert_rule_test:
+      - { eval_time: 12h, groupname: ai-agent, alertname: AIAgentAnalysisFailing, exp_alerts: [] }
+      - eval_time: 12h20m
+        groupname: ai-agent
+        alertname: AIAgentAnalysisFailing
+        exp_alerts:
+          - exp_labels: { cluster: lab, severity: warning }
+            exp_annotations:
+              summary: 'AI 分析一直失敗'
+              description: '過去 2 天有 2 次 AI 分析失敗，那些告警信只有原始資料、沒有原因和解法。 查看每次失敗的原因：kubectl -n monitoring logs deploy/ai-agent | grep "AI 分析失敗"'
+      - { eval_time: 25h, groupname: ai-agent, alertname: AIAgentAnalysisFailing, exp_alerts: [] }

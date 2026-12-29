@@ -9,10 +9,17 @@ spec:
     - name: generic.pod
       interval: 30s
       rules:
+        # 重啟次數不用 increase()：一條序列第一次出現時（剛裝好、叢集改名、kube-state-metrics 換 Pod、指標中斷後恢復），
+        # 它會把累計的次數全部當成剛發生，很久以前重啟過的 Pod 會誤報。改成：
+        # 10 分鐘內建立的 Pod，累計次數就是這 10 分鐘的次數；其他 Pod 只算實際看到的增加（increase_prometheus 不算第一筆）
+        # 比對 uid：StatefulSet 的 Pod 重建後名稱相同，上一個 Pod 的次數不能算到新的 Pod 上
         - alert: PodCrashLooping
           expr: |
             max by (cluster, namespace, pod, container) (max_over_time(kube_pod_container_status_waiting_reason{reason="CrashLoopBackOff"}[5m])) == 1
-            or sum by (cluster, namespace, pod, container) (increase(kube_pod_container_status_restarts_total[10m])) >= 3
+            or (
+              max by (cluster, namespace, pod, container) (kube_pod_container_status_restarts_total and on (cluster, namespace, pod, uid) (time() - kube_pod_created < 600))
+              or sum by (cluster, namespace, pod, container) (increase_prometheus(kube_pod_container_status_restarts_total[10m]))
+            ) >= 3
           for: 2m
           labels: { severity: critical }
           annotations:
@@ -20,7 +27,10 @@ spec:
             description: "{{ $labels.namespace }}/{{ $labels.pod }} 的 {{ $labels.container }} 持續重啟失敗"
         - alert: PodOOMKilled
           expr: |
-            (sum by (cluster, namespace, pod, container) (increase(kube_pod_container_status_restarts_total[10m])) > 0)
+            ((
+              max by (cluster, namespace, pod, container) (kube_pod_container_status_restarts_total and on (cluster, namespace, pod, uid) (time() - kube_pod_created < 600))
+              or sum by (cluster, namespace, pod, container) (increase_prometheus(kube_pod_container_status_restarts_total[10m]))
+            ) > 0)
             and on (cluster, namespace, pod, container)
             (max by (cluster, namespace, pod, container) (kube_pod_container_status_last_terminated_reason{reason="OOMKilled"}) == 1)
           labels: { severity: warning }
@@ -55,6 +65,7 @@ spec:
           annotations:
             summary: "Pod 超過 10 分鐘未就緒"
             description: "{{ $labels.namespace }}/{{ $labels.pod }} 正在執行，但 readiness probe 沒有通過"
+        # 這條和下面的 CPUThrottlingHigh 保留 increase()：for 的時間不短於統計的時間，第一筆資料造成的假增加撐不到觸發
         - alert: LivenessProbeFailing
           expr: |
             sum by (cluster, namespace, pod, container) (increase(prober_probe_total{probe_type="Liveness", result="failed"}[5m])) > 3
@@ -189,9 +200,14 @@ spec:
             description: "節點 {{ $labels.node }} 的 {{ $labels.condition }} 為 True"
         # 需要安裝 node-problem-detector/。container 超過記憶體上限也會產生 OOMKilling，已由 PodOOMKilled 通知；
         # 會變成 condition 的問題由 NodeProblem 通知
+        # 序列的第一筆只在 Node Problem Detector 的 Pod 是 10 分鐘內建立時才算（計數是它啟動後才累積的），
+        # 否則剛裝好或叢集改名後，很久以前的問題會誤報
         - alert: NodeKernelError
           expr: |
-            sum by (cluster, node, reason) (increase(problem_counter{reason!="OOMKilling"}[10m])) > 0
+            sum by (cluster, node, reason) (
+              (increase(problem_counter{reason!="OOMKilling"}[10m]) and on (cluster, namespace, pod) (time() - kube_pod_created < 600))
+              or increase_prometheus(problem_counter{reason!="OOMKilling"}[10m])
+            ) > 0
             unless on (cluster, node, reason) max by (cluster, node, reason) (problem_gauge)
           labels: { severity: warning, alert_target: node }
           annotations:
@@ -211,7 +227,7 @@ spec:
     - name: generic.monitoring
       interval: 1m
       rules:
-        # 規則執行失敗時，該告警等於失效
+        # 規則執行失敗時，該告警等於失效。保留 increase()：vmalert 重啟後第一次執行就失敗要算，而 for 不短於統計的時間，舊的次數不會誤報
         - alert: AlertRuleError
           expr: |
             sum by (cluster, group, rule) (label_replace(sum by (cluster, group, alertname) (increase(vmalert_alerting_rules_errors_total[5m])), "rule", "$1", "alertname", "(.+)")) > 0
@@ -243,6 +259,8 @@ spec:
             description: "叢集 {{ $labels.cluster }} 的 k8s-state-collector 超過 10 分鐘沒有送資料，分析時會看不到 K8s 物件和 Events"
     # 平台自己的問題：alertname 以 AIAgent 開頭的規則都不經過 agent，由 Alertmanager 直接寄信（見 vmalertmanagerconfig.yaml）
     # 彙總只保留 cluster：agent 每次重啟都是新的 Pod，保留 pod 標籤會讓計數斷掉、同一件事重複寄信
+    # 失敗次數的第一筆只在 agent 的 Pod 是統計時間內建立時才算（重啟後、第一次抓到指標前的失敗不會漏掉）；
+    # 更早建立的 Pod 只算實際看到的增加，資料庫清空或叢集改名後，很久以前的失敗不會再通知一次
     - name: ai-agent
       interval: 30s
       rules:
@@ -270,8 +288,14 @@ spec:
         # 第二個條件：最後一次失敗的 12 小時後自動解除，不會修好了還每天提醒
         - alert: AIAgentAnalysisFailing
           expr: |
-            sum by (cluster) (increase(ai_agent_analysis_failed_total[2d])) >= 2
-            and sum by (cluster) (increase(ai_agent_analysis_failed_total[12h])) > 0
+            sum by (cluster) (
+              (increase(ai_agent_analysis_failed_total[2d]) and on (cluster, namespace, pod) (time() - last_over_time(kube_pod_created{namespace="monitoring"}[2d]) < 172800))
+              or increase_prometheus(ai_agent_analysis_failed_total[2d])
+            ) >= 2
+            and sum by (cluster) (
+              (increase(ai_agent_analysis_failed_total[12h]) and on (cluster, namespace, pod) (time() - last_over_time(kube_pod_created{namespace="monitoring"}[12h]) < 43200))
+              or increase_prometheus(ai_agent_analysis_failed_total[12h])
+            ) > 0
           labels: { severity: warning }
           annotations:
             summary: "AI 分析一直失敗"
@@ -280,7 +304,11 @@ spec:
               查看每次失敗的原因：kubectl -n monitoring logs deploy/ai-agent | grep "AI 分析失敗"
         # 寄信重試 3 次都失敗才會計數，所以一次就通知
         - alert: AIAgentMailFailing
-          expr: sum by (cluster) (increase(ai_agent_mail_failed_total[1h])) > 0
+          expr: |
+            sum by (cluster) (
+              (increase(ai_agent_mail_failed_total[1h]) and on (cluster, namespace, pod) (time() - last_over_time(kube_pod_created{namespace="monitoring"}[1h]) < 3600))
+              or increase_prometheus(ai_agent_mail_failed_total[1h])
+            ) > 0
           labels: { severity: critical }
           annotations:
             summary: "AI agent 寄信失敗，有告警沒有通知到人"

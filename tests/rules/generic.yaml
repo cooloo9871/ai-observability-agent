@@ -1,0 +1,232 @@
+# 用到 increase() 的一般告警規則（alerting/vmrule-generic.yaml）的測試，執行方式見 tests/rules/run.sh
+# 每個測試都從空的資料庫開始，時間從 2000-01-01（946684800）起算：kube_pod_created 是 944956800 代表 Pod 在 20 天前建立，946686000 代表在第 20 分鐘建立
+rule_files: [rules.yaml]
+evaluation_interval: 1m
+tests:
+  # 12/29 lab 重新安裝時的實際情況：10 個幾週前重啟過的 Pod 觸發了 PodCrashLooping
+  - name: 剛裝好（資料庫是空的），很久以前重啟過的 Pod 不告警
+    interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{cluster="lab", namespace="kube-system", pod="kube-apiserver-m1", container="kube-apiserver", instance="10.0.1.7:8080"}'
+        values: '7x30'
+      - series: 'kube_pod_container_status_last_terminated_reason{cluster="lab", namespace="kube-system", pod="kube-apiserver-m1", container="kube-apiserver", reason="OOMKilled", instance="10.0.1.7:8080"}'
+        values: '1x30'
+      - series: 'kube_pod_created{cluster="lab", namespace="kube-system", pod="kube-apiserver-m1", instance="10.0.1.7:8080"}'
+        values: '944956800x30'
+    alert_rule_test:
+      - { eval_time: 1m, groupname: generic.pod, alertname: PodOOMKilled, exp_alerts: [] }
+      - { eval_time: 5m, groupname: generic.pod, alertname: PodOOMKilled, exp_alerts: [] }
+      - { eval_time: 3m, groupname: generic.pod, alertname: PodCrashLooping, exp_alerts: [] }
+      - { eval_time: 6m, groupname: generic.pod, alertname: PodCrashLooping, exp_alerts: [] }
+      - { eval_time: 10m, groupname: generic.pod, alertname: PodCrashLooping, exp_alerts: [] }
+      - { eval_time: 12m, groupname: generic.pod, alertname: PodCrashLooping, exp_alerts: [] }
+
+  - name: 舊的 Pod 在 10 分鐘內重啟 3 次會告警，停止重啟 10 分鐘後解除
+    interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{cluster="lab", namespace="shop", pod="cart-0", container="cart", instance="10.0.1.7:8080"}'
+        values: '7x20 8 9 10x30'
+      - series: 'kube_pod_created{cluster="lab", namespace="shop", pod="cart-0", instance="10.0.1.7:8080"}'
+        values: '944956800x55'
+    alert_rule_test:
+      - { eval_time: 22m, groupname: generic.pod, alertname: PodCrashLooping, exp_alerts: [] }
+      - eval_time: 26m
+        groupname: generic.pod
+        alertname: PodCrashLooping
+        exp_alerts:
+          - exp_labels: { cluster: lab, namespace: shop, pod: cart-0, container: cart, severity: critical }
+            exp_annotations: { summary: "Pod 一直重啟", description: "shop/cart-0 的 cart 持續重啟失敗" }
+      - { eval_time: 34m, groupname: generic.pod, alertname: PodCrashLooping, exp_alerts: [] }
+
+  # 第一次抓到指標時已經重啟過 2 次：新的 Pod 的次數都是剛發生的，要從 0 算起
+  - name: 新的 Pod 一建立就不斷重啟會告警
+    interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{cluster="lab", namespace="shop", pod="cart-7c75c64f9-abcde", container="cart", instance="10.0.1.7:8080"}'
+        values: '_x21 2 3 4x20'
+      - series: 'kube_pod_created{cluster="lab", namespace="shop", pod="cart-7c75c64f9-abcde", instance="10.0.1.7:8080"}'
+        values: '_x21 946686000x22'
+    alert_rule_test:
+      - eval_time: 27m
+        groupname: generic.pod
+        alertname: PodCrashLooping
+        exp_alerts:
+          - exp_labels: { cluster: lab, namespace: shop, pod: cart-7c75c64f9-abcde, container: cart, severity: critical }
+            exp_annotations: { summary: "Pod 一直重啟", description: "shop/cart-7c75c64f9-abcde 的 cart 持續重啟失敗" }
+
+  # 假設上一個 Pod 的序列在新的 Pod 建立後還持續了幾分鐘
+  - name: StatefulSet 的 Pod 重建後名稱相同，上一個 Pod 的重啟次數不算到新的 Pod 上
+    interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{cluster="lab", namespace="shop", pod="cart-0", container="cart", uid="a"}'
+        values: '7x36'
+      - series: 'kube_pod_created{cluster="lab", namespace="shop", pod="cart-0", uid="a"}'
+        values: '944956800x30'
+      - series: 'kube_pod_container_status_restarts_total{cluster="lab", namespace="shop", pod="cart-0", container="cart", uid="b"}'
+        values: '_x30 0x30'
+      - series: 'kube_pod_created{cluster="lab", namespace="shop", pod="cart-0", uid="b"}'
+        values: '_x30 946686600x30'            # 第 30 分鐘建立
+    alert_rule_test:
+      - { eval_time: 33m, groupname: generic.pod, alertname: PodCrashLooping, exp_alerts: [] }
+      - { eval_time: 34m, groupname: generic.pod, alertname: PodCrashLooping, exp_alerts: [] }
+      - { eval_time: 35m, groupname: generic.pod, alertname: PodCrashLooping, exp_alerts: [] }
+
+  - name: 記憶體不足被終止，新的 Pod（第一次抓到時已經重啟 1 次）和舊的 Pod 都會告警
+    interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{cluster="lab", namespace="shop", pod="new-7c75c64f9-abcde", container="app", instance="10.0.1.7:8080"}'
+        values: '_x21 1x30'
+      - series: 'kube_pod_container_status_last_terminated_reason{cluster="lab", namespace="shop", pod="new-7c75c64f9-abcde", container="app", reason="OOMKilled", instance="10.0.1.7:8080"}'
+        values: '_x21 1x30'
+      - series: 'kube_pod_created{cluster="lab", namespace="shop", pod="new-7c75c64f9-abcde", instance="10.0.1.7:8080"}'
+        values: '_x21 946686000x30'
+      - series: 'kube_pod_container_status_restarts_total{cluster="lab", namespace="shop", pod="old-0", container="app", instance="10.0.1.7:8080"}'
+        values: '7x40 8x20'
+      - series: 'kube_pod_container_status_last_terminated_reason{cluster="lab", namespace="shop", pod="old-0", container="app", reason="OOMKilled", instance="10.0.1.7:8080"}'
+        values: '1x60'
+      - series: 'kube_pod_created{cluster="lab", namespace="shop", pod="old-0", instance="10.0.1.7:8080"}'
+        values: '944956800x60'
+    alert_rule_test:
+      - { eval_time: 20m, groupname: generic.pod, alertname: PodOOMKilled, exp_alerts: [] }
+      - eval_time: 24m
+        groupname: generic.pod
+        alertname: PodOOMKilled
+        exp_alerts:
+          - exp_labels: { cluster: lab, namespace: shop, pod: new-7c75c64f9-abcde, container: app, severity: warning }
+            exp_annotations: { summary: "Container 因記憶體不足被終止", description: "shop/new-7c75c64f9-abcde 的 app 超過記憶體上限" }
+      - { eval_time: 39m, groupname: generic.pod, alertname: PodOOMKilled, exp_alerts: [] }
+      - eval_time: 42m
+        groupname: generic.pod
+        alertname: PodOOMKilled
+        exp_alerts:
+          - exp_labels: { cluster: lab, namespace: shop, pod: old-0, container: app, severity: warning }
+            exp_annotations: { summary: "Container 因記憶體不足被終止", description: "shop/old-0 的 app 超過記憶體上限" }
+
+  # 12/29 另一個叢集的實際情況：累計重啟 3 次的 cert-manager 在資料庫不是空的時候觸發了 PodCrashLooping
+  - name: 叢集改名（所有指標換成新的 cluster 標籤），很久以前重啟過的 Pod 不告警
+    interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{cluster="old-name", namespace="cert-manager", pod="cert-manager-5d7f97b46d-x2x7k", container="cert-manager-controller", instance="10.0.1.7:8080"}'
+        values: '3x30 stale'
+      - series: 'kube_pod_container_status_last_terminated_reason{cluster="old-name", namespace="cert-manager", pod="cert-manager-5d7f97b46d-x2x7k", container="cert-manager-controller", reason="OOMKilled", instance="10.0.1.7:8080"}'
+        values: '1x30 stale'
+      - series: 'kube_pod_created{cluster="old-name", namespace="cert-manager", pod="cert-manager-5d7f97b46d-x2x7k", instance="10.0.1.7:8080"}'
+        values: '944956800x30 stale'
+      - series: 'kube_pod_container_status_restarts_total{cluster="new-name", namespace="cert-manager", pod="cert-manager-5d7f97b46d-x2x7k", container="cert-manager-controller", instance="10.0.1.7:8080"}'
+        values: '_x32 3x40'
+      - series: 'kube_pod_container_status_last_terminated_reason{cluster="new-name", namespace="cert-manager", pod="cert-manager-5d7f97b46d-x2x7k", container="cert-manager-controller", reason="OOMKilled", instance="10.0.1.7:8080"}'
+        values: '_x32 1x40'
+      - series: 'kube_pod_created{cluster="new-name", namespace="cert-manager", pod="cert-manager-5d7f97b46d-x2x7k", instance="10.0.1.7:8080"}'
+        values: '_x32 944956800x40'
+    alert_rule_test:
+      - { eval_time: 32m, groupname: generic.pod, alertname: PodOOMKilled, exp_alerts: [] }
+      - { eval_time: 36m, groupname: generic.pod, alertname: PodOOMKilled, exp_alerts: [] }
+      - { eval_time: 34m, groupname: generic.pod, alertname: PodCrashLooping, exp_alerts: [] }
+      - { eval_time: 37m, groupname: generic.pod, alertname: PodCrashLooping, exp_alerts: [] }
+      - { eval_time: 41m, groupname: generic.pod, alertname: PodCrashLooping, exp_alerts: [] }
+      - { eval_time: 44m, groupname: generic.pod, alertname: PodCrashLooping, exp_alerts: [] }
+
+  - name: kube-state-metrics 換了 Pod（instance 標籤改變），舊的重啟次數不告警，之後真的重啟才告警
+    interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{cluster="lab", namespace="shop", pod="cart-0", container="cart", instance="10.0.1.7:8080"}'
+        values: '7x30 stale'
+      - series: 'kube_pod_created{cluster="lab", namespace="shop", pod="cart-0", instance="10.0.1.7:8080"}'
+        values: '944956800x30 stale'
+      - series: 'kube_pod_container_status_restarts_total{cluster="lab", namespace="shop", pod="cart-0", container="cart", instance="10.0.2.9:8080"}'
+        values: '_x32 7x20 8 9 10x30'
+      - series: 'kube_pod_created{cluster="lab", namespace="shop", pod="cart-0", instance="10.0.2.9:8080"}'
+        values: '_x32 944956800x55'
+    alert_rule_test:
+      - { eval_time: 35m, groupname: generic.pod, alertname: PodCrashLooping, exp_alerts: [] }
+      - { eval_time: 38m, groupname: generic.pod, alertname: PodCrashLooping, exp_alerts: [] }
+      - { eval_time: 44m, groupname: generic.pod, alertname: PodCrashLooping, exp_alerts: [] }
+      - eval_time: 58m
+        groupname: generic.pod
+        alertname: PodCrashLooping
+        exp_alerts:
+          - exp_labels: { cluster: lab, namespace: shop, pod: cart-0, container: cart, severity: critical }
+            exp_annotations: { summary: "Pod 一直重啟", description: "shop/cart-0 的 cart 持續重啟失敗" }
+
+  - name: 指標中斷 45 分鐘後恢復，很久以前重啟過的 Pod 不告警
+    interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{cluster="lab", namespace="shop", pod="cart-0", container="cart", instance="10.0.1.7:8080"}'
+        values: '7x10 _x45 7x20'
+      - series: 'kube_pod_created{cluster="lab", namespace="shop", pod="cart-0", instance="10.0.1.7:8080"}'
+        values: '944956800x10 _x45 944956800x20'
+    alert_rule_test:
+      - { eval_time: 59m, groupname: generic.pod, alertname: PodCrashLooping, exp_alerts: [] }
+      - { eval_time: 62m, groupname: generic.pod, alertname: PodCrashLooping, exp_alerts: [] }
+      - { eval_time: 66m, groupname: generic.pod, alertname: PodCrashLooping, exp_alerts: [] }
+
+  # for 的時間不短於統計的時間，所以第一筆資料造成的假增加撐不到觸發
+  - name: 剛裝好或改名後，很久以前的 liveness probe 失敗次數和規則錯誤次數不告警
+    interval: 1m
+    input_series:
+      - series: 'prober_probe_total{cluster="lab", namespace="shop", pod="cart-0", container="cart", probe_type="Liveness", result="failed"}'
+        values: '8x30'
+      - series: 'vmalert_alerting_rules_errors_total{cluster="lab", group="g", alertname="A"}'
+        values: '5x30'
+    metricsql_expr_test:                 # 假增加確實存在，只是撐不到 for 的時間
+      - expr: 'sum(increase(prober_probe_total{result="failed"}[5m]))'
+        eval_time: 3m
+        exp_samples: [{ labels: '{}', value: 8 }]
+    alert_rule_test:
+      - { eval_time: 5m, groupname: generic.pod, alertname: LivenessProbeFailing, exp_alerts: [] }
+      - { eval_time: 6m, groupname: generic.pod, alertname: LivenessProbeFailing, exp_alerts: [] }
+      - { eval_time: 9m, groupname: generic.pod, alertname: LivenessProbeFailing, exp_alerts: [] }
+      - { eval_time: 5m, groupname: generic.monitoring, alertname: AlertRuleError, exp_alerts: [] }
+      - { eval_time: 6m, groupname: generic.monitoring, alertname: AlertRuleError, exp_alerts: [] }
+      - { eval_time: 9m, groupname: generic.monitoring, alertname: AlertRuleError, exp_alerts: [] }
+
+  - name: liveness probe 持續失敗 5 分鐘會告警
+    interval: 1m
+    input_series:
+      - series: 'prober_probe_total{cluster="lab", namespace="shop", pod="cart-0", container="cart", probe_type="Liveness", result="failed"}'
+        values: '50x10 52+2x20'
+    alert_rule_test:
+      - eval_time: 20m
+        groupname: generic.pod
+        alertname: LivenessProbeFailing
+        exp_alerts:
+          - exp_labels: { cluster: lab, namespace: shop, pod: cart-0, container: cart, severity: warning }
+            exp_annotations: { summary: "liveness probe 一直失敗", description: "shop/cart-0 的 cart liveness probe 持續失敗，達到上限後會被重啟" }
+
+  - name: 剛裝好或改名後，Node Problem Detector 很久以前記下的 kernel 問題不告警
+    interval: 1m
+    input_series:
+      - series: 'problem_counter{cluster="lab", namespace="monitoring", pod="node-problem-detector-x7k2p", node="m1", reason="TaskHung"}'
+        values: '4x30'
+      - series: 'kube_pod_created{cluster="lab", namespace="monitoring", pod="node-problem-detector-x7k2p"}'
+        values: '944956800x30'
+    alert_rule_test:
+      - { eval_time: 1m, groupname: generic.node, alertname: NodeKernelError, exp_alerts: [] }
+      - { eval_time: 5m, groupname: generic.node, alertname: NodeKernelError, exp_alerts: [] }
+      - { eval_time: 11m, groupname: generic.node, alertname: NodeKernelError, exp_alerts: [] }
+
+  - name: 新的 kernel 問題會告警，10 分鐘後解除；Node Problem Detector 剛換 Pod、第一次抓到指標前發生的也算
+    interval: 1m
+    input_series:
+      - series: 'problem_counter{cluster="lab", namespace="monitoring", pod="node-problem-detector-x7k2p", node="m1", reason="TaskHung"}'
+        values: '4x10 5x30'
+      - series: 'kube_pod_created{cluster="lab", namespace="monitoring", pod="node-problem-detector-x7k2p"}'
+        values: '944956800x40'
+      - series: 'problem_counter{cluster="lab", namespace="monitoring", pod="node-problem-detector-9q4wz", node="w1", reason="Ext4Error"}'
+        values: '_x21 1x20'
+      - series: 'kube_pod_created{cluster="lab", namespace="monitoring", pod="node-problem-detector-9q4wz"}'
+        values: '_x21 946686000x20'
+    alert_rule_test:
+      - { eval_time: 10m, groupname: generic.node, alertname: NodeKernelError, exp_alerts: [] }
+      - eval_time: 12m
+        groupname: generic.node
+        alertname: NodeKernelError
+        exp_alerts:
+          - exp_labels: { cluster: lab, node: m1, reason: TaskHung, severity: warning, alert_target: node }
+            exp_annotations: { summary: "節點的 kernel 出現錯誤訊息", description: "節點 m1 在 10 分鐘內出現 1 次 TaskHung" }
+      - eval_time: 24m
+        groupname: generic.node
+        alertname: NodeKernelError
+        exp_alerts:
+          - exp_labels: { cluster: lab, node: w1, reason: Ext4Error, severity: warning, alert_target: node }
+            exp_annotations: { summary: "節點的 kernel 出現錯誤訊息", description: "節點 w1 在 10 分鐘內出現 1 次 Ext4Error" }

@@ -17,6 +17,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m unittest discover -s tests
+      - run: pip install pyyaml && sh tests/rules/run.sh    # rule syntax, and the rules and queries that count increases
       - run: sh tests/image.sh    # the image builds and contains the connection check
 
   # 推送 v* tag 時建置並發佈 image

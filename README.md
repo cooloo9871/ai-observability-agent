@@ -454,7 +454,7 @@ Then restore your previous alerting from the backup made in step 8, if you had a
 
 ```bash
 python3 -m unittest discover -s tests
-sh tests/rules/run.sh      # checks the rule syntax and tests the self-monitoring rules; needs PyYAML and podman or docker
+sh tests/rules/run.sh      # checks the rule syntax and tests the rules and queries that count increases; needs PyYAML and podman or docker
 sh tests/image.sh          # builds the image and runs the connection check in it as the Deployment does; needs podman or docker
 ```
 
