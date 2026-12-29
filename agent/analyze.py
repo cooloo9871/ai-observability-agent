@@ -9,6 +9,7 @@ import check
 import clients
 import cluster
 import k8s
+import notify
 import settings
 from collect import fmt_logs, fmt_metrics
 from mask import mask
@@ -37,7 +38,9 @@ SYSTEM = """你是資深 Kubernetes 維運工程師，負責分析告警的根�
   好：「調高記憶體上限到 256Mi」配 kubectl -n shop set resources deploy/api -c api --limits=memory=256Mi
 - 有些欄位建立後不能修改（例如 PVC 的 storageClassName），要寫出正確做法，並提醒是否會遺失資料。
 - command 要能直接執行；需要人決定的值用 <說明> 表示。沒有合適的指令就留空字串，不可編造。不要寫會讀取 Secret 內容的指令。
-- 原因無法確定時，solution 改寫最有效的排查步驟，並在 root_cause 說明缺少什麼資訊。
+- 原因無法確定時（confidence 填「低」），在 root_cause 說明缺少什麼資訊，solution 只寫接下來要查什麼，command 只能是唯讀的查詢指令（get、describe、logs）。不可以用刪除、重啟、修改這類會變更環境的動作去碰運氣。
+- 要刪除 Pod、PVC 或資料之前，先確認這個動作真的能解決查到的原因，並在 step 寫明會失去什麼、執行前要先確認什麼。Pod 刪掉重建後，PVC 裡的資料和設定都還在；原因出在資料本身時，只刪 Pod 沒有用。
+- log 的內容不一定在 _msg：有些程式輸出 JSON，_msg 只是固定字樣，真正的訊息和等級在其他欄位。資料裡每一行 log 都列出了所有欄位，全部都要看。
 - solution 只寫一套你最推薦的做法，照順序全部執行就能修好。不要把「或者」「如果不要這樣」的替代方案列成步驟。
 - 指令不要加 --context，系統會依叢集自動處理。不要建議到其他叢集操作。
 - 不要用 kubectl edit，它無法直接複製執行。改用 patch、set 或 apply；看不到原本內容（例如 ConfigMap）時才可以用 edit。
@@ -50,6 +53,8 @@ SYSTEM = """你是資深 Kubernetes 維運工程師，負責分析告警的根�
 VictoriaLogs 查詢語法（LogsQL）：
 - 欄位：_msg（內容）、level、kubernetes.pod_namespace、kubernetes.pod_name、kubernetes.container_name
 - 範例：kubernetes.pod_namespace:="shop" kubernetes.pod_name:~"^api-" (level:~"(?i)error" or _msg:~"(?i)timeout|refused")
+- 其他欄位直接用「欄位名:值」過濾，欄位名照查詢結果裡寫的；不知道在哪個欄位時用 *:關鍵字 找所有欄位，例如 *:~"(?i)fatal|refused"
+- 結果中「※」開頭的行代表還有 log 沒列出來，需要時縮小條件或時間再查
 - 統計：... | stats by (kubernetes.pod_name) count() n | sort by (n desc)
 VictoriaMetrics 使用 PromQL，常用指標：kube_*（K8s 物件狀態）、container_*（容器資源）、node_*（節點）、up。"""
 
@@ -58,7 +63,7 @@ TOOLS = [
         "name": "query_metrics", "description": "用 PromQL 查詢 VictoriaMetrics 的即時值。要看變化時使用 increase、rate、max_over_time 等函式。",
         "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}},
     {"type": "function", "function": {
-        "name": "query_logs", "description": "用 LogsQL 查詢 VictoriaLogs，最多回傳 50 筆。",
+        "name": "query_logs", "description": "用 LogsQL 查詢 VictoriaLogs，最多看最新的 200 筆，內容相同的會合併成一行並標上次數。",
         "parameters": {"type": "object", "properties": {
             "query": {"type": "string"}, "minutes": {"type": "integer", "description": "往前查幾分鐘，1 到 1440"}},
             "required": ["query"]}}},
@@ -100,7 +105,7 @@ def _run_tool(name, a):
         return fmt_metrics(clients.query_metrics(a["query"]), 40)
     if name == "query_logs":
         minutes = min(max(int(a.get("minutes") or 15), 1), 1440)
-        return fmt_logs(clients.query_logs(a["query"], minutes, 50))
+        return fmt_logs(clients.query_logs(a["query"], minutes, 200), fetch_limit=200)
     if name == "get_k8s":
         kind = a["kind"].lower()
         got = k8s.fetch(kind, a.get("namespace"), a.get("name"), a.get("label_selector"))
@@ -144,11 +149,31 @@ def _chat(messages, tool_choice, deadline, effort=None):
             time.sleep(3)
 
 
+BODY_LIMIT = 60000   # 第一次給 LLM 的資料上限（字元）
+
+
+def _guess_errors(result):
+    """原因還不確定卻要人去改環境：退回給 LLM 改成排查步驟。"""
+    if str(result.get("confidence", "")).strip() != "低":
+        return []
+    out = []
+    for x in result.get("solution") if isinstance(result.get("solution"), list) else []:
+        cmd = str(x.get("command") or "").strip() if isinstance(x, dict) else ""
+        if cmd and not notify.is_read_only(cmd):
+            x["check"] = "原因還不確定，這個動作只是猜測"   # 退回後仍然沒改的話，信裡會標示出來
+            out.append((cmd, "confidence 是「低」，代表原因還不確定，不可以給會變更環境的指令。"
+                             "改成唯讀的查詢指令（get、describe、logs），並在 root_cause 寫明還缺什麼資料"))
+    return out
+
+
 def analyze(task, sections, knowledge=""):
     """回傳 (結論 dict, 追查紀錄 list)。LLM 連線失敗時會拋出 QueryError。"""
     body = task + "\n\n" + "\n\n".join(f"### {t}\n{x}" for t, x in sections)
     system = SYSTEM + (f"\n\n這個環境的補充說明：\n{knowledge}" if knowledge.strip() else "")
-    messages = [{"role": "system", "content": system}, {"role": "user", "content": mask(body)[:60000]}]
+    body = mask(body)
+    if len(body) > BODY_LIMIT:
+        body = body[:BODY_LIMIT] + "\n※ 資料太長，後面的內容被截掉了，需要時用工具查詢"
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": body}]
     steps, deadline = [], time.monotonic() + settings.ANALYSIS_BUDGET
     fixed_once, effort = False, None
     for n in range(settings.MAX_TOOL_ROUNDS + 3):
@@ -163,7 +188,7 @@ def analyze(task, sections, knowledge=""):
         if not calls or not more:
             result = parse_json(msg.get("content"))
             if result:
-                errors = check.check_solution(result)
+                errors = check.check_solution(result) + _guess_errors(result)
                 if not errors or fixed_once or deadline - time.monotonic() < 40:
                     return result, steps
                 fixed_once = True   # 指令有錯，退回給 LLM 修正一次

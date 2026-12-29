@@ -5,6 +5,7 @@ import tomllib
 import clients
 import k8s
 import settings
+from mask import secret_name
 
 SAFE = re.compile(r"^[\w.:/-]{1,253}$")
 WORKLOADS = ("deployment", "statefulset", "daemonset")
@@ -110,16 +111,78 @@ def fmt_metrics(rows, limit=20):
     return "\n".join(out) or "（無資料）"
 
 
-def fmt_logs(rows, limit=9000):
-    skip = {"_time", "_msg", "_stream", "_stream_id"}
-    out = []
+LOG_META = {"_time", "_msg", "_stream", "_stream_id", "level", "output_stream"}
+NOTE_MARK = "※ "   # 以此開頭的行代表資料沒有看完，main 會整理進信件的「注意」
+_WORD = re.compile(r"[^\W\d_]{2,}")
+_VARIABLE = re.compile(r"\b[0-9a-fA-F-]{8,}\b|\d+")
+
+
+def _cut(text, limit):
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def _log_fields(r):
+    """一筆 log 在 _msg 以外的欄位，句子類的排前面。
+
+    結構化 log 的錯誤內容常常不在 _msg（例如 _msg 只是固定字樣，訊息放在巢狀欄位），所以每個欄位都要看，
+    不認特定的欄位名稱。kubernetes.* 是收集器加的，只有 Pod 與 container 名稱會放進開頭。
+    """
+    pod = r.get("kubernetes.pod_name", "")
+    items = [(k, "***" if secret_name(k) else str(v)) for k, v in r.items()
+             if k not in LOG_META and not k.startswith("kubernetes.") and str(v).strip() and str(v) != pod]
+    text = [(k, v) for k, v in items if len(v.split()) >= 2 and len(_WORD.findall(v)) >= 2]   # 至少兩個字的句子；ID 和時間不算
+    return text, [(k, v) for k, v in items if (k, v) not in text]
+
+
+def _log_line(r):
+    text, other = _log_fields(r)
+    who = "/".join(x for x in (r.get("kubernetes.pod_name", ""), r.get("kubernetes.container_name", "")) if x)
+    parts = [x for x in (who, r.get("level", ""), _cut(r.get("_msg", ""), 500)) if x]
+    parts += [f"{k}={_cut(v, 300)}" for k, v in text]
+    return " ".join(parts) + (" " + _cut(" ".join(f"{k}={_cut(v, 80)}" for k, v in other), 300) if other else "")
+
+
+def _log_key(r):
+    """內容相同（只差在數字、ID、時間）的 log 會得到同一個 key。"""
+    text, _ = _log_fields(r)
+    raw = " ".join([r.get("kubernetes.container_name", ""), r.get("level", ""), str(r.get("_msg", ""))[:300]] + [v[:200] for _, v in text])
+    return _VARIABLE.sub("N", raw)
+
+
+def fmt_logs(rows, limit=9000, order="time", fetch_limit=None):
+    """把查到的 log 整理成給 LLM 的文字：內容相同的合併成一行並標上次數，超過長度就整行捨棄並說明。
+
+    order="time"：照時間，新的在前；order="count"：出現次數多的在前。fetch_limit 是查詢的筆數上限，查滿代表還有更早的沒看。
+    """
+    groups = {}
     for r in rows:
-        head = " ".join(x for x in (r.get("_time", ""), r.get("kubernetes.pod_name", ""), r.get("level", "")) if x)
-        extra = " ".join(f"{k}={v}" for k, v in r.items()
-                         if k not in skip and k != "level" and not k.startswith("kubernetes."))
-        out.append(f"{head} {r.get('_msg', '')[:500]} {extra[:300]}".strip())
-    text = "\n".join(out)
-    return (text[:limit] + "…（已截斷）" if len(text) > limit else text) or "（無資料）"
+        g = groups.setdefault(_log_key(r), {"n": 0, "row": r, "first": r.get("_time", "")})
+        g["n"] += 1
+        if r.get("_time", "") > g["row"].get("_time", ""):
+            g["row"] = r
+        g["first"] = min(g["first"], r.get("_time", ""))
+    found = list(groups.values())
+    if order == "count":
+        found.sort(key=lambda g: (-g["n"], g["row"].get("_time", "")))
+    else:
+        found.sort(key=lambda g: g["row"].get("_time", ""), reverse=True)
+    out, size = [], 0
+    for g in found:
+        head = g["row"].get("_time", "")
+        if g["n"] > 1:
+            head = f"×{g['n']} 最近 {head} 最早 {g['first']}"
+        line = f"{head} {_log_line(g['row'])}".strip()
+        if size + len(line) > limit and out:
+            break
+        out.append(line)
+        size += len(line) + 1
+    notes = []
+    if len(out) < len(found):
+        notes.append(f"{NOTE_MARK}內容太長，還有 {len(found) - len(out)} 種 log 沒有列出")
+    if fetch_limit and len(rows) >= fetch_limit:
+        notes.append(f"{NOTE_MARK}這段時間的 log 超過 {fetch_limit} 筆，只看了最新的 {fetch_limit} 筆")
+    return "\n".join(out + notes) or "（無資料）"
 
 
 def _try(sections, title, fn):
@@ -164,6 +227,9 @@ def owner_of(pod, ns):
     if not refs:
         return None
     kind, name = refs[0]["kind"].lower(), refs[0]["name"]
+    if kind not in k8s.KINDS:   # 自訂資源（例如 operator 的物件）：保留原本的寫法並標出 API group，才不會被當成別的東西
+        group = refs[0].get("apiVersion", "").rpartition("/")[0]
+        kind = refs[0]["kind"] + (f"（{group} 的自訂資源）" if group else "")
     if kind == "replicaset":
         up = k8s.fetch("replicaset", ns, name)["metadata"].get("ownerReferences") or []
         if up:
@@ -301,8 +367,8 @@ def rule_section(alertname):
     return f"query: {r.get('query')}\n持續時間: {r.get('duration')} 秒" + (f"\n規則執行錯誤: {r['lastError']}" if r.get("lastError") else "")
 
 
-def collect(alert, queries):
-    """回傳 [(標題, 內容)]。"""
+def collect(alert, queries, log_limit=9000):
+    """回傳 [(標題, 內容)]。log_limit：每一段 log 最多幾個字元，一次分析多個對象時由呼叫端調低。"""
     kind, v = target_of(alert.get("labels", {}))
     if kind == "node":
         try:
@@ -320,5 +386,7 @@ def collect(alert, queries):
         logsql = render(q["query"].replace("$ERRORS", queries["errors"]), v)
         if logsql:
             _try(out, "Log｜" + q["title"],
-                 lambda p=logsql, q=q: fmt_logs(clients.query_logs(p, q.get("minutes", 15), q.get("limit", 30))))
+                 lambda p=logsql, q=q: fmt_logs(clients.query_logs(p, q.get("minutes", 15), q.get("limit", 30)),
+                                                log_limit, q.get("order", "time"),
+                                                q.get("limit", 30) if q.get("order") == "count" else None))   # 「最後 N 筆」的標題已經說明只看 N 筆
     return kind, out

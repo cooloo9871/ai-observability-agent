@@ -3,7 +3,13 @@
 # 要支援新的資料來源或指標，在這裡加一段即可，不需要改程式。
 
 # 共用的 error 判斷條件，在 log 查詢中用 $ERRORS 引用
-errors = '''(level:~"(?i)^(error|err|fatal|critical|panic)$" or (level:"" !"level=info" !"level=warn" !"level=debug" _msg:(contains_any(ERROR,FATAL,CRITICAL,PANIC,Traceback,Exception) or "level=error" or "level=fatal" or "[error]" or "[crit]" or ~"^[EF][0-9]{4} ")))'''
+# 最後一段 *:~ 會看每一個欄位：有些程式把別的程式的 log 包成 JSON，外層 level 是 info，真正的等級放在別的欄位
+# （例如 record.error_severity=FATAL），只看 level 和 _msg 會整筆漏掉
+errors = '''(level:~"(?i)^(error|err|fatal|critical|panic)$" or (level:"" !"level=info" !"level=warn" !"level=debug" _msg:(contains_any(ERROR,FATAL,CRITICAL,PANIC,Traceback,Exception) or "level=error" or "level=fatal" or "[error]" or "[crit]" or ~"^[EF][0-9]{4} ")) or *:~"(?i)^(error|err|fatal|critical|panic|severe)$")'''
+
+# log 查詢的選項：minutes 往前查幾分鐘（預設 15）；limit 最多取幾筆（預設 30）。
+# 有 order 的查詢不要自己用 stats 統計：程式會取回每筆 log 的所有欄位，把內容相同的合併計數，
+# 所以訊息不在 _msg 的結構化 log 也分得出類型。order = "count" 次數多的在前，"time" 新的在前。
 
 # ---------- Pod ----------
 [[metrics.pod]]
@@ -24,14 +30,17 @@ query = '''100 * sum by (container) (increase(container_cpu_cfs_throttled_period
 title = "1 小時內重啟次數"
 query = '''max by (container) (kube_pod_container_status_restarts_total{namespace="$namespace", pod="$pod"} and on (uid) (time() - kube_pod_created{namespace="$namespace", pod="$pod"} < 3600)) or sum by (container) (increase_prometheus(kube_pod_container_status_restarts_total{namespace="$namespace", pod="$pod"}[1h]))'''
 [[logs.pod]]
-title = "錯誤類型統計（60 分鐘）"
-query = '''kubernetes.pod_namespace:="$namespace" kubernetes.pod_name:="$pod" $ERRORS | collapse_nums | stats by (_msg) count() n | sort by (n desc) limit 10'''
+title = "錯誤類型（60 分鐘，相同的合併計數）"
+query = '''kubernetes.pod_namespace:="$namespace" kubernetes.pod_name:="$pod" $ERRORS | sort by (_time desc) limit 1000'''
 minutes = 60
+limit = 1000
+order = "count"
 [[logs.pod]]
-title = "最後 40 筆 log"
-query = '''kubernetes.pod_namespace:="$namespace" kubernetes.pod_name:="$pod" | sort by (_time desc) limit 40'''
+title = "最後 400 筆 log（相同的合併，新的在前）"
+query = '''kubernetes.pod_namespace:="$namespace" kubernetes.pod_name:="$pod" | sort by (_time desc) limit 400'''
 minutes = 60
-limit = 40
+limit = 400
+order = "time"
 
 # ---------- Deployment / StatefulSet / DaemonSet / Job ----------
 [[metrics.workload]]
@@ -41,13 +50,17 @@ query = '''sum by (pod) (max by (pod, container) (kube_pod_container_status_rest
 title = "各 Pod 記憶體用量（bytes）"
 query = '''sum by (pod) (container_memory_working_set_bytes{namespace="$namespace", pod=~"$workload-.*", container!=""})'''
 [[logs.workload]]
-title = "錯誤類型統計（60 分鐘）"
-query = '''kubernetes.pod_namespace:="$namespace" kubernetes.pod_name:~"^$workload-" $ERRORS | collapse_nums | stats by (_msg) count() n | sort by (n desc) limit 10'''
+title = "錯誤類型（60 分鐘，相同的合併計數）"
+query = '''kubernetes.pod_namespace:="$namespace" kubernetes.pod_name:~"^$workload-" $ERRORS | sort by (_time desc) limit 1000'''
 minutes = 60
+limit = 1000
+order = "count"
 [[logs.workload]]
-title = "最後 30 筆 log"
-query = '''kubernetes.pod_namespace:="$namespace" kubernetes.pod_name:~"^$workload-" | sort by (_time desc) limit 30'''
+title = "最後 400 筆 log（相同的合併，新的在前）"
+query = '''kubernetes.pod_namespace:="$namespace" kubernetes.pod_name:~"^$workload-" | sort by (_time desc) limit 400'''
 minutes = 60
+limit = 400
+order = "time"
 
 # ---------- 依 container 彙總的告警（例如 log 錯誤暴增）----------
 [[metrics.container]]
@@ -57,20 +70,26 @@ query = '''label_set(log_errors:count5m{namespace="$namespace", container="$cont
 title = "1 小時內重啟次數"
 query = '''sum by (pod) (max by (pod, container) (kube_pod_container_status_restarts_total{namespace="$namespace", container="$container"} and on (pod, uid) (time() - kube_pod_created{namespace="$namespace"} < 3600)) or sum by (pod, container) (increase_prometheus(kube_pod_container_status_restarts_total{namespace="$namespace", container="$container"}[1h]))) > 0'''
 [[logs.container]]
-title = "錯誤類型統計（15 分鐘）"
-query = '''kubernetes.pod_namespace:="$namespace" kubernetes.container_name:="$container" $ERRORS | collapse_nums | stats by (_msg) count() n | sort by (n desc) limit 15'''
+title = "錯誤類型（15 分鐘，相同的合併計數）"
+query = '''kubernetes.pod_namespace:="$namespace" kubernetes.container_name:="$container" $ERRORS | sort by (_time desc) limit 1000'''
+limit = 1000
+order = "count"
 [[logs.container]]
-title = "最近 30 筆 error"
-query = '''kubernetes.pod_namespace:="$namespace" kubernetes.container_name:="$container" $ERRORS | sort by (_time desc) limit 30'''
+title = "最近 100 筆 error（相同的合併，新的在前）"
+query = '''kubernetes.pod_namespace:="$namespace" kubernetes.container_name:="$container" $ERRORS | sort by (_time desc) limit 100'''
+limit = 100
+order = "time"
 
 # ---------- Service（例如 metrics 抓不到）----------
 [[metrics.service]]
 title = "metrics 抓取狀態（1 正常、0 失敗）"
 query = '''up{namespace="$namespace", service="$service"}'''
 [[logs.service]]
-title = "同 namespace 的錯誤類型統計（30 分鐘）"
-query = '''kubernetes.pod_namespace:="$namespace" $ERRORS | collapse_nums | stats by (kubernetes.container_name, _msg) count() n | sort by (n desc) limit 10'''
+title = "同 namespace 的錯誤類型（30 分鐘，相同的合併計數）"
+query = '''kubernetes.pod_namespace:="$namespace" $ERRORS | sort by (_time desc) limit 1000'''
 minutes = 30
+limit = 1000
+order = "count"
 
 # ---------- 節點 ----------
 [[metrics.node]]
@@ -114,9 +133,11 @@ query = '''100 * kubelet_volume_stats_available_bytes{namespace="$namespace", pe
 
 # ---------- 只有 namespace 時 ----------
 [[logs.namespace]]
-title = "錯誤類型統計（30 分鐘）"
-query = '''kubernetes.pod_namespace:="$namespace" $ERRORS | collapse_nums | stats by (kubernetes.container_name, _msg) count() n | sort by (n desc) limit 15'''
+title = "錯誤類型（30 分鐘，相同的合併計數）"
+query = '''kubernetes.pod_namespace:="$namespace" $ERRORS | sort by (_time desc) limit 1000'''
 minutes = 30
+limit = 1000
+order = "count"
 
 # ---------- 巡檢：有結果就代表異常；用來補抓告警規則還沒觸發的問題 ----------
 # 用 kube_pod_info 排除已經刪除的 Pod，否則發版換掉的舊 Pod 也會被算進來

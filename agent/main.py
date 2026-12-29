@@ -11,6 +11,7 @@ import analyze
 import clients
 import cluster
 import collect
+import k8s
 import notify
 import settings
 from incidents import Incidents, names, scope, where
@@ -52,6 +53,7 @@ batches = Batcher(settings.BATCH_SECONDS)
 llm = {"up": None, "at": None, "error": ""}   # 最近一次 LLM 檢查的結果；at 是 None 代表檢查沒有啟用
 analyzing = threading.Event()
 SKIP_LOG_SECONDS = 3600
+PATROL_GROUPS = 6    # 一次巡檢最多分成幾組來分析
 SKIP_LOG_NAMES = ("pod", "deployment", "statefulset", "daemonset", "job_name", "persistentvolumeclaim", "service",
                   "horizontalpodautoscaler", "container", "node", "instance")
 skip_logged, skip_lock = {}, threading.Lock()   # 略過的告警上次寫 log 的時間
@@ -222,14 +224,30 @@ def cluster_hint():
     return f"這個告警沒有標示叢集，現有叢集：{'、'.join(sorted(cluster.known()))}。呼叫工具時用 cluster 參數指定叢集，找出是哪一個，並在 summary 寫明。\n"
 
 
+def _tag(labels):
+    return "/".join(sorted(names(labels), key=len)[-1:])
+
+
+def data_note(sections, skipped=()):
+    """資料沒有看完時（log 太多、對象太多），在信裡說明，收信的人才知道結論的依據不完整。"""
+    out = [f"- {t}：{line[len(collect.NOTE_MARK):]}" for t, x in sections for line in x.splitlines() if line.startswith(collect.NOTE_MARK)]
+    skipped = list(dict.fromkeys(skipped))
+    if skipped:
+        out.append(f"- 對象太多，這 {len(skipped)} 個只看了告警內容，沒有查它們的狀態和 log：{'、'.join(skipped[:10])}" + "…" * (len(skipped) > 10))
+    return [(notify.NOTE, "AI 沒有看完所有資料，結論可能有遺漏：\n" + "\n".join(out[:12]))] if out else []
+
+
 def prepare(alerts):
     """收集資料，回傳 (告警說明, 給 LLM 的任務, 基本資料)。"""
     queries, sections = collect.load_queries(), place_sections([a["labels"] for a in alerts])
-    for a in samples(alerts):
-        kind, part = collect.collect(a, queries)
-        tag = "/".join(sorted(names(a["labels"]), key=len)[-1:])
-        sections += [(f"{tag} {t}".strip(), x) for t, x in part]
+    picked, data = samples(alerts), []
+    for a in picked:
+        kind, part = collect.collect(a, queries, 9000 // min(len(picked), 2))
+        tag = _tag(a["labels"])
+        data += [(f"{tag} {t}".strip(), x) for t, x in part]
         log.info("收集資料 alert=%s kind=%s target=%s sections=%d", a["labels"].get("alertname"), kind, tag, len(part))
+    done = {_tag(a["labels"]) for a in picked}
+    sections += data_note(data, [t for t in (_tag(a["labels"]) for a in alerts) if t not in done]) + data
     for name in list(dict.fromkeys(a["labels"].get("alertname") for a in alerts))[:4]:
         try:
             text = collect.rule_section(name)
@@ -320,22 +338,58 @@ def _patrol(name):
         log.info("巡檢完成，沒有新的異常 cluster=%s", name)
         return 0
     stats["patrol_findings"] += len(found)
+    # 現在還壞著的，每個 namespace 分開分析；已經恢復的（例如控制面短暫中斷造成的一輪重啟）合成一組。
+    # 這樣真正壞掉的那一個有自己的資料和信，不會被一堆短暫的異常蓋掉。
+    by = {}
+    for item in found:
+        by.setdefault(where(item[1]) if _broken_now(item[1]) else None, []).append(item)
+    recovered = by.pop(None, [])
+    groups = [by[k] for k in sorted(by)]
+    if len(groups) >= PATROL_GROUPS:   # 太多時最後幾組合併，避免一次巡檢分析太久
+        groups = groups[:PATROL_GROUPS - 2] + [[x for g in groups[PATROL_GROUPS - 2:] for x in g]]
+    for group in groups + [recovered] * bool(recovered):
+        _patrol_report(group, [x for x in found if x not in group], group is recovered)
+    return len(found)
+
+
+def _broken_now(labels):
+    """巡檢發現的 Pod 現在是不是還有問題。不是 Pod 或查不到狀態時，一律當作還有。"""
+    if not labels.get("pod") or not labels.get("namespace"):
+        return True
+    try:
+        return k8s.unhealthy(k8s.fetch("pod", labels["namespace"], labels["pod"]))
+    except Exception:
+        return True
+
+
+def _patrol_text(found, limit=15):
     by = {}
     for title, labels, value in found:
         by.setdefault(title, []).append((labels, value))
-    context = "\n\n".join(f"{t}：\n{collect.fmt_metrics(r, 15)}" for t, r in by.items())
+    return "\n\n".join(f"{t}：\n{collect.fmt_metrics(r, limit)}" for t, r in by.items())
+
+
+def _patrol_report(found, others, recovered=False):
+    """分析一組巡檢結果並寄信；others 是同一次巡檢的其他發現，只當成背景告訴 LLM。"""
+    context = _patrol_text(found)
     queries, sections = collect.load_queries(), place_sections([lb for _, lb, _ in found])
+    data, tag = [], lambda lb: lb.get("pod") or lb.get("container") or lb.get("node") or lb.get("instance") or ""
     for title, labels, _ in found[:4]:
-        _, part = collect.collect({"labels": labels}, queries)
-        sections += [(f"{labels.get('pod') or labels.get('container') or labels.get('node') or ''} {t}".strip(), x) for t, x in part]
-    done, result = report(f"巡檢發現 {len(found)} 項異常", "巡檢", context,
-                          f"現在時間（UTC）：{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}\n{cluster_hint()}"
-                          f"定時巡檢發現以下異常，請判斷哪些需要處理、哪些可能互相有關：\n{context}", sections)
+        _, part = collect.collect({"labels": labels}, queries, 9000 // min(len(found), 2))
+        data += [(f"{tag(labels)} {t}".strip(), x) for t, x in part]
+    sections += data_note(data, [tag(lb) for _, lb, _ in found[4:] if tag(lb)]) + data
+    task = (f"現在時間（UTC）：{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}\n{cluster_hint()}"
+            f"定時巡檢發現以下異常，請判斷哪些需要處理、哪些可能互相有關：\n{context}")
+    if recovered:
+        task += "\n\n上面這些 Pod 現在都已經恢復正常。"
+    if others:
+        task += ("\n\n同一次巡檢還發現下面這些，會另外分析，這裡只當背景（例如判斷是不是同一時間的共同原因），"
+                 "不要把它們寫進結論的解決方法：\n" + _patrol_text(others, 8))
+    done, result = report(f"巡檢發現 {len(found)} 項異常", "巡檢", context, task, sections)
     if done:
         patrol_known.record([lb for _, lb, _ in found])
         if not result or result.get("needs_action") is not False:
             known.record([lb for _, lb, _ in found], related(result), level=2)   # 已寄信，後續相同告警不再寄
-    return len(found)
 
 
 def worker():
