@@ -186,7 +186,7 @@ Every resource should become `operational`. This step creates:
 | `vmrule-logs.yaml` | Counts error logs per container |
 | `vmalert.yaml` | Runs the metric rules |
 | `vmalert-logs.yaml` | Runs the log rules against VictoriaLogs |
-| `vmalertmanagerconfig.yaml` | Sends all alerts to the agent, and only `AIAgentDown` directly to Gmail |
+| `vmalertmanagerconfig.yaml` | Sends all alerts to the agent, and only the platform's own alerts (`AIAgent*`) directly to Gmail. See [Self-monitoring](#self-monitoring) |
 
 ### Step 9. Test it end to end
 
@@ -301,6 +301,24 @@ The alert rules run only in the central cluster. Your own rules must keep the la
 
 Set `KUBECTL_CONTEXT=true` in `config/settings.env` to add `--context <cluster>` to every command in the emails. Your kubeconfig contexts must have the same names as the clusters.
 
+## Self-monitoring
+
+When the platform itself breaks, Alertmanager emails you directly. These alerts never pass through the agent, so they still arrive when the agent or the LLM is broken:
+
+| Alert | Fires when | Meaning |
+|---|---|---|
+| `AIAgentDown` | The agent has not been scraped for 5 minutes | No alert email is sent until it recovers |
+| `AIAgentLLMDown` | The LLM check has failed for 10 minutes | Emails contain raw data only. The email states the reason, for example `HTTP 400: Model not found` |
+| `AIAgentAnalysisFailing` | 2 or more analyses failed within 2 days. It clears 12 hours after the last failure | The LLM answers the check, but real analyses fail |
+| `AIAgentMailFailing` | The agent gave up sending an email, after 3 attempts | An alert reached nobody |
+| `AIAgentQueueStuck` | Alerts have been waiting for analysis for 30 minutes without a break | Emails are delayed. The agent is overloaded or stuck |
+
+The LLM check is one small request every 5 minutes that asks the model to call a tool. It catches an unreachable server, a wrong API key, a model name that no longer exists, and a model that cannot call tools. It runs in its own thread, waits while an analysis is running, and times out after 20 seconds, so it does not slow down alert analysis. Set `LLM_CHECK_INTERVAL=0` in `config/settings.env` to turn it off; `AIAgentLLMDown` then never fires.
+
+A single failed analysis or one failed LLM check does not send an email. A restart of the agent does not either.
+
+> **Warning:** these emails use the same SMTP account and the same Secret (`alertmanager-gmail-auth`) as the agent. If the app password is revoked or the account is locked, the agent cannot send email and Alertmanager cannot tell you about it. Nothing arrives at all. To cover this case, add a second receiver that does not depend on that account, for example a chat webhook or another SMTP account, to the `AIAgent.+` route in `alerting/vmalertmanagerconfig.yaml`.
+
 ## Troubleshooting
 
 | Symptom | What to check |
@@ -314,6 +332,8 @@ Set `KUBECTL_CONTEXT=true` in `config/settings.env` to add `--context <cluster>`
 | `FAIL SMTP` with `CERTIFICATE_VERIFY_FAILED` | The server uses a private certificate, or `SMTP_HOST` is not a name in the certificate. See [On-premises SMTP server](#on-premises-smtp-server) |
 | Alerts fire but no email arrives | Check the settings in step 2, then the agent log. `不需處理，不寄信` means the AI decided no action was needed |
 | `AIAgentDown` email although the agent is running | VMAgent is not scraping the agent. See step 2 |
+| `AIAgentLLMDown` email | The reason is in the email. Fix `LLM_URL`, `LLM_MODEL` or the Secret `ai-agent-llm`, then run the check from step 7 |
+| No `AIAgent*` email although the agent is broken | `alerting/vmalertmanagerconfig.yaml` still contains `your.email@gmail.com`, or the SMTP account no longer works. Check with `kubectl -n monitoring get vmalertmanagerconfig alert-gmail-config -o yaml` |
 
 ## Configuration
 
@@ -322,6 +342,7 @@ Set `KUBECTL_CONTEXT=true` in `config/settings.env` to add `--context <cluster>`
 | Ignore some namespaces | `EXCLUDE_NAMESPACES` in `config/settings.env`, for example `test-*,dev` |
 | Change or disable the patrol | `PATROL_INTERVAL`, in seconds. `0` disables it |
 | Change how long repeats are suppressed | `DEDUPE_SECONDS`, 4 hours by default |
+| Change or disable the LLM check | `LLM_CHECK_INTERVAL`, in seconds, 300 by default. `0` disables it. See [Self-monitoring](#self-monitoring) |
 | Use another SMTP server | `SMTP_HOST` and `SMTP_PORT` (STARTTLS). Also update `smarthost` in `alerting/vmalertmanagerconfig.yaml`. For a private certificate, see [On-premises SMTP server](#on-premises-smtp-server) |
 | Tell the AI what is normal in your environment | `config/knowledge.md` |
 | Teach the AI how your team fixes things | `config/runbook.md` |
@@ -331,7 +352,7 @@ Apply changes with `kubectl apply -k .`. The Pod restarts automatically and no n
 
 ## On-premises SMTP server
 
-Mail is sent from two places: the agent, and Alertmanager for `AIAgentDown`. Configure both.
+Mail is sent from two places: the agent, and Alertmanager for the platform's own alerts (`AIAgent*`). Configure both.
 
 Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER` and `MAIL_TO` in `config/settings.env`, and `smarthost`, `from`, `to` and `auth_username` in `alerting/vmalertmanagerconfig.yaml`. The server must support STARTTLS and login. Implicit TLS (usually port 465) is not supported.
 
@@ -370,6 +391,8 @@ kubectl apply -k .
 kubectl apply -f alerting/
 ```
 
+From v0.1.13 or older: `AIAgentLLMDown` needs the new agent image. The other [self-monitoring](#self-monitoring) alerts work as soon as `alerting/` is applied. Before applying, make sure `alerting/vmalertmanagerconfig.yaml` contains your address and not `your.email@gmail.com`, otherwise these emails go nowhere.
+
 From v0.1.10 with Node Problem Detector installed: it moved from `kube-system` to `monitoring`. Remove the old one, then apply `node-problem-detector/` again:
 
 ```bash
@@ -401,6 +424,8 @@ Then restore your previous alerting from the backup made in step 8, if you had a
 - Deduplication is kept in memory, so run only one replica. A restart clears it.
 - A problem that is not fixed is reported again about once a day.
 - While the agent is down, only the `AIAgentDown` email is sent. Alertmanager resends alerts that are still firing after it recovers.
+- The platform's own alerts (`AIAgent*`) use the same SMTP account as the agent. If that account stops working, no email arrives at all. See [Self-monitoring](#self-monitoring).
+- `AIAgentLLMDown` checks the LLM with a tiny request. A failure that only happens with a real, large analysis is reported by `AIAgentAnalysisFailing`, after the second failure.
 - Kubernetes state is up to one minute old. ConfigMap contents are never collected, so the AI can only name the ConfigMap to check.
 - Commands are validated against the API schema of the central cluster, which can differ slightly from another Kubernetes version.
 - The kernel log is collected from the moment `kernel-log` starts, plus the 10 minutes before. Debug messages are skipped. A Node whose kernel logs a lot, for example with firewall logging, adds that volume to VictoriaLogs.
@@ -422,6 +447,7 @@ Then restore your previous alerting from the backup made in step 8, if you had a
 
 ```bash
 python3 -m unittest discover -s tests
+sh tests/rules/run.sh      # checks the rule syntax and tests the self-monitoring rules; needs PyYAML and podman or docker
 ```
 
 `tests/e2e` creates 49 kinds of Kubernetes faults, lets the agent analyze the real alerts, runs the suggested commands in an isolated Pod and checks whether the workload recovers. **Never run it in production.** The `eval` step needs a Deployment named `ai-agent-eval`: a copy of `ai-agent` whose command is `sleep infinity`.

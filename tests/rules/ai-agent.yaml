@@ -1,0 +1,154 @@
+# 平台自我監控規則（alerting/vmrule-generic.yaml 的 ai-agent 群組）的測試，執行方式見 tests/rules/run.sh
+rule_files: [rules.yaml]
+evaluation_interval: 1m
+tests:
+  - name: LLM 壞掉 10 分鐘才通知，信裡寫出原因
+    interval: 1m
+    input_series:
+      - series: 'ai_agent_llm_up{cluster="lab", pod="ai-agent-a"}'
+        values: '1x9 0x29'
+      - series: 'ai_agent_llm_check_failed{cluster="lab", pod="ai-agent-a", reason="HTTP 400: Model not found"}'
+        values: '_x9 1x29'
+    alert_rule_test:
+      - { eval_time: 19m, groupname: ai-agent, alertname: AIAgentLLMDown, exp_alerts: [] }
+      - eval_time: 21m
+        groupname: ai-agent
+        alertname: AIAgentLLMDown
+        exp_alerts:
+          - exp_labels: { cluster: lab, severity: critical }
+            exp_annotations:
+              summary: "LLM 連不上或不能用，告警信暫時沒有 AI 分析"
+              description: >-
+                ai-agent 對 LLM 的定期測試（含 tool calling）已經連續失敗超過 10 分鐘，這段時間的告警信只有原始資料。
+                原因：HTTP 400: Model not found　
+                請確認 config/settings.env 的 LLM_URL、LLM_MODEL 和 Secret ai-agent-llm，再執行：
+                kubectl -n monitoring exec -i deploy/ai-agent -- python - < scripts/check_connections.py
+
+  - name: LLM 短暫中斷（一次檢查失敗）不通知
+    interval: 1m
+    input_series:
+      - series: 'ai_agent_llm_up{cluster="lab", pod="ai-agent-a"}'
+        values: '1x9 0x4 1x30'
+    alert_rule_test:
+      - { eval_time: 14m, groupname: ai-agent, alertname: AIAgentLLMDown, exp_alerts: [] }
+      - { eval_time: 25m, groupname: ai-agent, alertname: AIAgentLLMDown, exp_alerts: [] }
+
+  - name: LLM 壞掉期間 agent 重啟（換了 Pod、中間 2 分鐘沒有指標），10 分鐘不重新計算
+    interval: 1m
+    input_series:
+      - series: 'ai_agent_llm_up{cluster="lab", pod="ai-agent-a"}'
+        values: '0x5 stale'
+      - series: 'ai_agent_llm_up{cluster="lab", pod="ai-agent-b"}'
+        values: '_x7 0x20'
+    alert_rule_test:
+      - eval_time: 12m
+        groupname: ai-agent
+        alertname: AIAgentLLMDown
+        exp_alerts:
+          - exp_labels: { cluster: lab, severity: critical }
+            exp_annotations:
+              summary: 'LLM 連不上或不能用，告警信暫時沒有 AI 分析'
+              description: 'ai-agent 對 LLM 的定期測試（含 tool calling）已經連續失敗超過 10 分鐘，這段時間的告警信只有原始資料。 原因： 請確認 config/settings.env 的 LLM_URL、LLM_MODEL 和 Secret ai-agent-llm，再執行： kubectl -n monitoring exec -i deploy/ai-agent -- python - < scripts/check_connections.py'
+
+  - name: 正常重啟、沒有啟用 LLM 檢查、沒有任何失敗時，都不通知
+    interval: 1m
+    input_series:
+      - series: 'ai_agent_llm_up{cluster="lab", pod="ai-agent-a"}'
+        values: '1x10 stale'
+      - series: 'ai_agent_llm_up{cluster="lab", pod="ai-agent-b"}'
+        values: '_x12 1x30'
+      - series: 'ai_agent_analysis_failed_total{cluster="lab", pod="ai-agent-c"}'
+        values: '0x40'
+      - series: 'ai_agent_mail_failed_total{cluster="lab", pod="ai-agent-c"}'
+        values: '0x40'
+      - series: 'ai_agent_queue_length{cluster="lab", pod="ai-agent-c"}'
+        values: '0x40'
+    alert_rule_test:
+      - { eval_time: 13m, groupname: ai-agent, alertname: AIAgentLLMDown, exp_alerts: [] }
+      - { eval_time: 40m, groupname: ai-agent, alertname: AIAgentLLMDown, exp_alerts: [] }
+      - { eval_time: 40m, groupname: ai-agent, alertname: AIAgentAnalysisFailing, exp_alerts: [] }
+      - { eval_time: 40m, groupname: ai-agent, alertname: AIAgentMailFailing, exp_alerts: [] }
+      - { eval_time: 40m, groupname: ai-agent, alertname: AIAgentQueueStuck, exp_alerts: [] }
+
+  - name: 分析只失敗一次不通知
+    interval: 5m
+    input_series:
+      - series: 'ai_agent_analysis_failed_total{cluster="lab", pod="ai-agent-a"}'
+        values: '0x10 1x900'
+    alert_rule_test:
+      - { eval_time: 1h, groupname: ai-agent, alertname: AIAgentAnalysisFailing, exp_alerts: [] }
+      - { eval_time: 30h, groupname: ai-agent, alertname: AIAgentAnalysisFailing, exp_alerts: [] }
+
+  # 12/24 到 12/27 lab 的實際情況：每天只失敗一次，中間 Pod 還重啟（計數歸零）
+  - name: 分析一天只失敗一次、中間 Pod 重啟，第二次失敗就通知，最後一次失敗的 12 小時後解除
+    interval: 5m
+    input_series:
+      - series: 'ai_agent_analysis_failed_total{cluster="lab", pod="ai-agent-a"}'
+        values: '0x12 1x131 stale'            # 第 1 小時失敗，第 12 小時 Pod 重啟
+      - series: 'ai_agent_analysis_failed_total{cluster="lab", pod="ai-agent-b"}'
+        values: '_x145 0x155 1x600'           # 第 25 小時又失敗
+    alert_rule_test:
+      - { eval_time: 24h, groupname: ai-agent, alertname: AIAgentAnalysisFailing, exp_alerts: [] }
+      - eval_time: 25h10m
+        groupname: ai-agent
+        alertname: AIAgentAnalysisFailing
+        exp_alerts:
+          - exp_labels: { cluster: lab, severity: warning }
+            exp_annotations:
+              summary: "AI 分析一直失敗"
+              description: >-
+                過去 2 天有 2 次 AI 分析失敗，那些告警信只有原始資料、沒有原因和解法。
+                查看每次失敗的原因：kubectl -n monitoring logs deploy/ai-agent | grep "AI 分析失敗"
+      - eval_time: 36h
+        groupname: ai-agent
+        alertname: AIAgentAnalysisFailing
+        exp_alerts:
+          - exp_labels: { cluster: lab, severity: warning }
+            exp_annotations:
+              summary: 'AI 分析一直失敗'
+              description: '過去 2 天有 2 次 AI 分析失敗，那些告警信只有原始資料、沒有原因和解法。 查看每次失敗的原因：kubectl -n monitoring logs deploy/ai-agent | grep "AI 分析失敗"'
+      - { eval_time: 38h, groupname: ai-agent, alertname: AIAgentAnalysisFailing, exp_alerts: [] }
+
+  - name: 寄信失敗一次就通知，1 小時後解除；Pod 重啟後再失敗會再通知
+    interval: 1m
+    input_series:
+      - series: 'ai_agent_mail_failed_total{cluster="lab", pod="ai-agent-a"}'
+        values: '0x10 1x79 stale'
+      - series: 'ai_agent_mail_failed_total{cluster="lab", pod="ai-agent-b"}'
+        values: '_x95 0x24 1x30'
+    alert_rule_test:
+      - { eval_time: 10m, groupname: ai-agent, alertname: AIAgentMailFailing, exp_alerts: [] }
+      - eval_time: 12m
+        groupname: ai-agent
+        alertname: AIAgentMailFailing
+        exp_alerts:
+          - exp_labels: { cluster: lab, severity: critical }
+            exp_annotations:
+              summary: 'AI agent 寄信失敗，有告警沒有通知到人'
+              description: '過去 1 小時有 1 封分析結果重試 3 次都寄不出去。 查看原因：kubectl -n monitoring logs deploy/ai-agent | grep "寄信失敗" 注意：這封通知和 agent 如果用同一個 SMTP 帳號，帳號或密碼失效時連這封也收不到。'
+      - { eval_time: 80m, groupname: ai-agent, alertname: AIAgentMailFailing, exp_alerts: [] }
+      - eval_time: 122m
+        groupname: ai-agent
+        alertname: AIAgentMailFailing
+        exp_alerts:
+          - exp_labels: { cluster: lab, severity: critical }
+            exp_annotations:
+              summary: 'AI agent 寄信失敗，有告警沒有通知到人'
+              description: '過去 1 小時有 1 封分析結果重試 3 次都寄不出去。 查看原因：kubectl -n monitoring logs deploy/ai-agent | grep "寄信失敗" 注意：這封通知和 agent 如果用同一個 SMTP 帳號，帳號或密碼失效時連這封也收不到。'
+
+  - name: 佇列連續 30 分鐘不為 0 才通知，中間清空過就重新計算
+    interval: 1m
+    input_series:
+      - series: 'ai_agent_queue_length{cluster="lab", pod="ai-agent-a"}'
+        values: '2x25 0 1x40'
+    alert_rule_test:
+      - { eval_time: 31m, groupname: ai-agent, alertname: AIAgentQueueStuck, exp_alerts: [] }
+      - { eval_time: 55m, groupname: ai-agent, alertname: AIAgentQueueStuck, exp_alerts: [] }
+      - eval_time: 58m
+        groupname: ai-agent
+        alertname: AIAgentQueueStuck
+        exp_alerts:
+          - exp_labels: { cluster: lab, severity: warning }
+            exp_annotations:
+              summary: 'AI agent 的告警一直沒有處理完'
+              description: '等待分析的告警已經連續 30 分鐘沒有清空（目前 1 組），新的告警信會延遲。 可能是告警太多，或 agent 卡住。查看它正在做什麼：kubectl -n monitoring logs deploy/ai-agent --tail=50'

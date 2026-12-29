@@ -139,3 +139,14 @@ def chat(messages, tools=None, tool_choice=None, timeout=None, effort=None):
         return {**choice["message"], "finish_reason": choice.get("finish_reason")}
     except (ValueError, KeyError, IndexError, TypeError):
         raise QueryError("LLM 回傳格式不正確: " + raw[:200]) from None
+
+
+PING = [{"type": "function", "function": {"name": "ping", "description": "Check connectivity",
+                                          "parameters": {"type": "object", "properties": {}}}}]
+
+
+def llm_check():
+    """用一個很小的請求確認 LLM 連得上、模型存在、會呼叫工具；不能用時拋出 QueryError。"""
+    msg = chat([{"role": "user", "content": "Call the ping tool."}], PING, timeout=settings.LLM_CHECK_TIMEOUT)
+    if not msg.get("tool_calls"):
+        raise QueryError("模型沒有呼叫工具")

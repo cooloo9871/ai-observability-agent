@@ -2,6 +2,7 @@
 import fnmatch
 import json
 import logging
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -48,6 +49,8 @@ class Batcher:
 
 
 batches = Batcher(settings.BATCH_SECONDS)
+llm = {"up": None, "at": None, "error": ""}   # 最近一次 LLM 檢查的結果；at 是 None 代表檢查沒有啟用
+analyzing = threading.Event()
 
 
 def excluded(labels):
@@ -109,12 +112,15 @@ def drop_gone(alerts):
 def report(fallback_title, level, context, task, sections, still_needed=None):
     """分析並寄信，回傳 (是否處理完成, 結論)。LLM 失敗時仍寄出查到的原始資料。"""
     result, steps, start = None, [], time.monotonic()
+    analyzing.set()
     try:
         result, steps = analyze.analyze(task, sections, knowledge())
         stats["analysis_ok"] += 1
     except Exception as e:
         stats["analysis_failed"] += 1
         log.error("AI 分析失敗: %s", e)
+    finally:
+        analyzing.clear()
     title = notify.label_names(str((result or {}).get("title") or fallback_title), sections)
     log.info("分析完成 title=%r ok=%s steps=%d sec=%.1f", mask(title), bool(result), len(steps), time.monotonic() - start)
     if result:
@@ -326,6 +332,49 @@ def worker():
             log.exception("處理失敗")
 
 
+def check_llm():
+    """確認 LLM 可用並記下結果，供 AIAgentLLMDown 告警使用。分析進行中先等它結束，不跟它搶 LLM；最多等一個間隔。"""
+    for _ in range(settings.LLM_CHECK_INTERVAL):
+        if not analyzing.is_set():
+            break
+        time.sleep(1)
+    try:
+        clients.llm_check()
+        up, error = 1, ""
+    except Exception as e:
+        up, error = 0, str(e) or type(e).__name__
+    if (up, error) != (llm["up"], llm["error"]):   # 狀態改變才寫 log，避免每次檢查都洗版
+        if up:
+            log.info("LLM 檢查正常 model=%s", settings.LLM_MODEL)
+        else:
+            log.warning("LLM 檢查失敗 model=%s: %s", settings.LLM_MODEL, mask(error))
+    llm.update(up=up, at=time.monotonic(), error=error)
+
+
+def llm_watch():
+    """獨立的執行緒，LLM 再慢也不會卡住告警分析。"""
+    llm["at"] = time.monotonic()
+    while True:
+        try:
+            check_llm()
+        except Exception:
+            log.exception("LLM 檢查失敗")
+        time.sleep(settings.LLM_CHECK_INTERVAL)
+
+
+def llm_metrics():
+    """ai_agent_llm_up：1 可用、0 不可用。檢查太久沒有結果（卡住）也算不可用，不會一直停在舊的 1。"""
+    if llm["at"] is None:
+        return []
+    stale = time.monotonic() - llm["at"] > 3 * settings.LLM_CHECK_INTERVAL + settings.LLM_CHECK_TIMEOUT
+    if llm["up"] and not stale:
+        return ["ai_agent_llm_up 1"]
+    if llm["up"] is None and not stale:   # 剛啟動，第一次檢查還沒做完
+        return []
+    reason = "檢查沒有回應" if stale else re.sub(r"[\\\s]+", " ", mask(llm["error"]).replace('"', "'")).strip()[:150]
+    return ["ai_agent_llm_up 0", f'ai_agent_llm_check_failed{{reason="{reason}"}} 1']
+
+
 def state_age():
     """各叢集的 K8s 狀態多久沒更新，供 K8sStateStale 告警使用。"""
     try:
@@ -347,7 +396,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/healthz":
             self._reply(200, '{"status":"ok"}')
         elif self.path == "/metrics":
-            lines = [f"ai_agent_{k}_total {v}" for k, v in stats.items()] + [f"ai_agent_queue_length {len(batches)}"] + state_age()
+            lines = [f"ai_agent_{k}_total {v}" for k, v in stats.items()] + [f"ai_agent_queue_length {len(batches)}"] + llm_metrics() + state_age()
             self._reply(200, "\n".join(lines) + "\n", "text/plain")
         else:
             self._reply(404, '{"error":"not found"}')
@@ -381,6 +430,8 @@ def main():
         log.warning("SMTP_TLS_SKIP_VERIFY=true，寄信時不驗證 SMTP server 的憑證")
     collect.load_queries()
     threading.Thread(target=worker, daemon=True).start()
+    if settings.LLM_CHECK_INTERVAL > 0:
+        threading.Thread(target=llm_watch, daemon=True).start()
     log.info("AI agent 啟動 cluster=%s model=%s patrol=%ss", settings.CLUSTER_NAME, settings.LLM_MODEL, settings.PATROL_INTERVAL)
     ThreadingHTTPServer(("", settings.PORT), Handler).serve_forever()
 
