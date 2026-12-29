@@ -308,14 +308,23 @@ alertmanager-gmail-auth   Opaque   1      25s
 
 # 階段 2：VictoriaMetrics Operator
 
-Operator 會安裝所有 `VM*`、`VL*` 的 CRD，後面每個階段都要用到，所以排在最前面。我們沒有改任何 chart 的預設值，所以不需要 values 檔，只要固定 chart 版本。
+Operator 會安裝所有 `VM*`、`VL*` 的 CRD，後面每個階段都要用到，所以排在最前面。Operator 預設會把叢集裡 Prometheus Operator 的物件複製成 `VM*` 資源。別人的告警規則和通知路由不該由這個平台執行，所以關掉這兩種。叢集裝過 kube-prometheus，或已經有這個 Operator 時，先看 [Prometheus 物件的轉換](prometheus-conversion.md)。
+
+建立 `vmo-values.yaml`：
+
+```yaml
+extraArgs:
+  controller.disableReconcileFor: PrometheusRule,AlertmanagerConfig   # 不轉換這兩種
+operator:
+  enable_converter_ownership: true    # 原物件刪除時，複製出來的也一起刪除
+```
 
 ```bash
 $ helm repo add vm https://victoriametrics.github.io/helm-charts/
 
 $ helm repo update
 
-$ helm install vmo vm/victoria-metrics-operator --version 0.69.0 -n monitoring
+$ helm install vmo vm/victoria-metrics-operator --version 0.69.0 -n monitoring -f vmo-values.yaml
 ```
 
 ## 檢查
@@ -2384,6 +2393,7 @@ $ kubectl -n default delete service svc-promgo --ignore-not-found
 | ai-agent 明明在執行，卻收到 `AIAgentDown` | VMAgent 沒有抓到 ai-agent。確認 `vmagent.yaml` 有 `selectAllByDefault: true` |
 | 收到 `AIAgentLLMDown` | 原因寫在信裡。確認 `LLM_URL`、`LLM_MODEL` 和 Secret `ai-agent-llm` |
 | ai-agent 壞了，卻沒有收到 `AIAgent*` 的信 | `vmalertmanagerconfig.yaml` 的信箱沒有換成你的，或 SMTP 帳號不能用了。用 `kubectl -n monitoring get vmalertmanagerconfig alert-gmail-config -o yaml` 確認 |
+| 收到的告警不在附錄 D 裡（例如 `KubeletDown`） | 有別的規則在執行，通常是從 `PrometheusRule` 複製來的。找出來源和清除的方法見 [Prometheus 物件的轉換](prometheus-conversion.md) |
 | control plane 的 `up` 是 0 或沒有資料 | 階段 0 沒有在每一台 control plane 節點都做 |
 | 面板全部沒有資料 | `vmagent.yaml` 的 `externalLabels.cluster` 沒有設定，或階段 7 的 recording rule 還沒有值 |
 
