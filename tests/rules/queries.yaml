@@ -1,0 +1,71 @@
+# config/queries.toml 裡計算重啟次數和 kernel 問題次數的查詢（分析時附給 LLM 的資料，以及巡檢）的測試，執行方式見 tests/rules/run.sh
+# query 會由 tests/rules/prepare.py 換成 queries.toml 裡同標題的查詢。時間從 2000-01-01（946684800）起算
+rule_files: [rules.yaml]
+evaluation_interval: 1m
+tests:
+  # 12/29 lab 重新安裝時，巡檢把 10 個幾週前重啟過的 Pod 都當成「1 小時內重啟過」
+  - name: 很久以前重啟過的 Pod 不算，1 小時內真的重啟或新建立就重啟的 Pod 才算
+    interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{cluster="lab", namespace="shop", pod="old-0", container="app"}'
+        values: '7x90'
+      - series: 'kube_pod_created{cluster="lab", namespace="shop", pod="old-0"}'
+        values: '944956800x90'               # 20 天前建立
+      - series: 'kube_pod_info{cluster="lab", namespace="shop", pod="old-0"}'
+        values: '1x90'
+      - series: 'kube_pod_container_status_restarts_total{cluster="lab", namespace="shop", pod="busy-0", container="app"}'
+        values: '7x70 8 9x20'                # 第 71、72 分鐘各重啟一次
+      - series: 'kube_pod_created{cluster="lab", namespace="shop", pod="busy-0"}'
+        values: '944956800x90'
+      - series: 'kube_pod_info{cluster="lab", namespace="shop", pod="busy-0"}'
+        values: '1x90'
+      - series: 'kube_pod_container_status_restarts_total{cluster="lab", namespace="shop", pod="web-7c75c64f9-abcde", container="app"}'
+        values: '_x61 2x30'                  # 第一次抓到時已經重啟 2 次
+      - series: 'kube_pod_created{cluster="lab", namespace="shop", pod="web-7c75c64f9-abcde"}'
+        values: '_x61 946688400x30'          # 第 60 分鐘建立
+      - series: 'kube_pod_info{cluster="lab", namespace="shop", pod="web-7c75c64f9-abcde"}'
+        values: '_x61 1x30'
+      - series: 'problem_counter{cluster="lab", namespace="monitoring", pod="node-problem-detector-x7k2p", node="m1", reason="TaskHung"}'
+        values: '4x90'
+      - series: 'problem_counter{cluster="lab", namespace="monitoring", pod="node-problem-detector-x7k2p", node="m1", reason="Ext4Error"}'
+        values: '0x70 1x20'
+      - series: 'kube_pod_created{cluster="lab", namespace="monitoring", pod="node-problem-detector-x7k2p"}'
+        values: '944956800x90'
+    metricsql_expr_test:
+      - query: { kind: patrol, title: "1 小時內重啟過的 container（次數）" }
+        eval_time: 5m
+        exp_samples: []
+      - query: { kind: patrol, title: "1 小時內重啟過的 container（次數）" }
+        eval_time: 80m
+        exp_samples:
+          - { labels: '{namespace="shop", pod="busy-0", container="app"}', value: 2 }
+          - { labels: '{namespace="shop", pod="web-7c75c64f9-abcde", container="app"}', value: 2 }
+      - query: { kind: metrics.pod, title: "1 小時內重啟次數", namespace: shop, pod: old-0 }
+        eval_time: 5m
+        exp_samples: [{ labels: '{container="app"}', value: 0 }]
+      - query: { kind: metrics.pod, title: "1 小時內重啟次數", namespace: shop, pod: busy-0 }
+        eval_time: 80m
+        exp_samples: [{ labels: '{container="app"}', value: 2 }]
+      - query: { kind: metrics.pod, title: "1 小時內重啟次數", namespace: shop, pod: web-7c75c64f9-abcde }
+        eval_time: 80m
+        exp_samples: [{ labels: '{container="app"}', value: 2 }]
+      - query: { kind: metrics.workload, title: "各 Pod 1 小時內重啟次數", namespace: shop, workload: old }
+        eval_time: 5m
+        exp_samples: []
+      - query: { kind: metrics.workload, title: "各 Pod 1 小時內重啟次數", namespace: shop, workload: web }
+        eval_time: 80m
+        exp_samples: [{ labels: '{pod="web-7c75c64f9-abcde"}', value: 2 }]
+      - query: { kind: metrics.container, title: "1 小時內重啟次數", namespace: shop, container: app }
+        eval_time: 5m
+        exp_samples: []
+      - query: { kind: metrics.container, title: "1 小時內重啟次數", namespace: shop, container: app }
+        eval_time: 80m
+        exp_samples:
+          - { labels: '{pod="busy-0"}', value: 2 }
+          - { labels: '{pod="web-7c75c64f9-abcde"}', value: 2 }
+      - query: { kind: metrics.node, title: "Node Problem Detector 在 1 小時內偵測到的 kernel 問題（次數）", node: m1 }
+        eval_time: 5m
+        exp_samples: []
+      - query: { kind: metrics.node, title: "Node Problem Detector 在 1 小時內偵測到的 kernel 問題（次數）", node: m1 }
+        eval_time: 80m
+        exp_samples: [{ labels: '{reason="Ext4Error"}', value: 1 }]

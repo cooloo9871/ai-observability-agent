@@ -318,6 +318,7 @@ class MainTest(unittest.TestCase):
     def setUp(self):
         main.known = main.Incidents(3600)
         main.patrol_known = main.Incidents(86400)
+        main.skip_logged.clear()
         self.now = [0]
         main.batches = main.Batcher(60, lambda: self.now[0])
 
@@ -342,6 +343,23 @@ class MainTest(unittest.TestCase):
         self.assertEqual(main.accept({"alerts": later}), 0)
         self.assertEqual(main.accept({"alerts": [alert(alertname="PodCrashLooping", namespace="shop", pod="order-api-gateway-7c75c64-abcde"),
                                                  alert(alertname="DeploymentReplicasUnavailable", namespace="other", deployment="order-api")]}), 2)
+
+    def test_skipped_alert_is_logged_once_per_hour(self):
+        crash = alert(alertname="PodCrashLooping", severity="critical", namespace="shop", pod="cart-0", container="cart")
+        main.known.record([crash["labels"]])
+        quiet = alert(alertname="PodNotReady", namespace="test-1", pod="x-0")
+        with mock.patch.object(main.settings, "EXCLUDE_NAMESPACES", {"test-*"}), self.assertLogs("agent", "INFO") as logs:
+            for _ in range(3):      # Alertmanager 重送
+                self.assertEqual(main.accept({"alerts": [crash, quiet]}), 0)
+        self.assertEqual(logs.output, ["INFO:agent:略過告警 alert=PodCrashLooping target=shop/cart-0 reason=同一件事已處理過",
+                                       "INFO:agent:略過告警 alert=PodNotReady target=test-1/x-0 reason=namespace 被排除"])
+        for key in main.skip_logged:
+            main.skip_logged[key] -= main.SKIP_LOG_SECONDS
+        with self.assertLogs("agent", "INFO") as logs:
+            main.accept({"alerts": [crash]})
+        self.assertEqual(len(logs.output), 1)
+        with self.assertNoLogs("agent", "INFO"):    # 沒有略過的告警不寫
+            self.assertEqual(main.accept({"alerts": [alert(alertname="A", namespace="other", pod="y-0")]}), 1)
 
     def test_same_namespace_is_batched(self):
         main.accept({"alerts": [alert(alertname="A", namespace="n", pod="x-0"), alert(alertname="B", namespace="n", deployment="y"),
