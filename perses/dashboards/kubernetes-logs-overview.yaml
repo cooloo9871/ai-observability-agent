@@ -1,0 +1,164 @@
+# Written for this project (MIT, see the LICENSE at the repository root). Uses the Perses datasource "victorialogs-datasource".
+kind: Dashboard
+metadata:
+  name: kubernetes-logs-overview
+  project: demo
+spec:
+  display:
+    name: Kubernetes / Logs / Overview
+  duration: 1h
+  refreshInterval: 30s
+  variables:
+    - kind: ListVariable
+      spec:
+        name: namespace
+        display:
+          name: Namespace
+        allowAllValue: false
+        allowMultiple: false
+        defaultValue: default
+        plugin:
+          kind: VictoriaLogsFieldValuesVariable
+          spec:
+            field: kubernetes.pod_namespace
+            query: "*"
+    - kind: ListVariable
+      spec:
+        name: pod
+        display:
+          name: Pod
+        allowAllValue: true
+        allowMultiple: false
+        customAllValue: ".*"
+        defaultValue: $__all
+        plugin:
+          kind: VictoriaLogsFieldValuesVariable
+          spec:
+            field: kubernetes.pod_name
+            query: 'kubernetes.pod_namespace:="$namespace"'
+    - kind: TextVariable
+      spec:
+        name: search
+        display:
+          name: 關鍵字
+        value: ""
+        constant: false
+  panels:
+    logsTotal:
+      kind: Panel
+      spec:
+        display:
+          name: Log 總筆數
+        plugin:
+          kind: StatChart
+          spec:
+            calculation: sum
+            format:
+              unit: decimal
+              decimalPlaces: 0
+              shortValues: false
+            thresholds:
+              defaultColor: "#3B82F6"
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: VictoriaLogsTimeSeriesQuery
+                spec:
+                  query: 'kubernetes.pod_namespace:="$namespace" kubernetes.pod_name:~"$pod" (_msg:~"(?i)$search" or level:~"(?i)$search") | stats count() logs'
+    errorsTotal:
+      kind: Panel
+      spec:
+        display:
+          name: Error 總筆數
+        plugin:
+          kind: StatChart
+          spec:
+            calculation: sum
+            format:
+              unit: decimal
+              decimalPlaces: 0
+              shortValues: false
+            thresholds:
+              defaultColor: "#E5484D"
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: VictoriaLogsTimeSeriesQuery
+                spec:
+                  query: 'kubernetes.pod_namespace:="$namespace" kubernetes.pod_name:~"$pod" (_msg:~"(?i)$search" or level:~"(?i)$search") level:~"(?i)^(error|err|fatal|critical|panic)$" | stats count() errors'
+    warnsTotal:
+      kind: Panel
+      spec:
+        display:
+          name: Warn 總筆數
+        plugin:
+          kind: StatChart
+          spec:
+            calculation: sum
+            format:
+              unit: decimal
+              decimalPlaces: 0
+              shortValues: false
+            thresholds:
+              defaultColor: "#F59E0B"
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: VictoriaLogsTimeSeriesQuery
+                spec:
+                  query: 'kubernetes.pod_namespace:="$namespace" kubernetes.pod_name:~"$pod" (_msg:~"(?i)$search" or level:~"(?i)$search") level:~"(?i)^(warn|warning)$" | stats count() warns'
+    podTable:
+      kind: Panel
+      spec:
+        display:
+          name: 各 Pod 的筆數（時間為最後一筆 log）
+        plugin:
+          kind: LogsTable
+          spec:
+            showTime: false
+            allowWrap: true
+            enableDetails: false
+        queries:
+          - kind: LogQuery
+            spec:
+              plugin:
+                kind: VictoriaLogsLogQuery
+                spec:
+                  query: 'kubernetes.pod_namespace:="$namespace" kubernetes.pod_name:~"$pod" (_msg:~"(?i)$search" or level:~"(?i)$search") | stats by (kubernetes.pod_name) count() logs, count() if (level:~"(?i)^(error|err|fatal|critical|panic)$") errors, count() if (level:~"(?i)^(warn|warning)$") warns, max(_time) as _time | sort by (errors desc, warns desc, logs desc) | format if (errors:>0) "error" as level | format if (errors:0 warns:>0) "warn" as level | format if (errors:0 warns:0) "info" as level | format "Log <logs> 筆　｜　Error <errors> 筆　｜　Warn <warns> 筆　｜　<kubernetes.pod_name>" as _msg'
+    logs:
+      kind: Panel
+      spec:
+        display:
+          name: Log 內容
+        plugin:
+          kind: LogsTable
+          spec:
+            showTime: true
+            allowWrap: true
+            enableDetails: true
+        queries:
+          - kind: LogQuery
+            spec:
+              plugin:
+                kind: VictoriaLogsLogQuery
+                spec:
+                  query: 'kubernetes.pod_namespace:="$namespace" kubernetes.pod_name:~"$pod" (_msg:~"(?i)$search" or level:~"(?i)$search")'
+  layouts:
+    - kind: Grid
+      spec:
+        display:
+          title: 總覽
+        items:
+          - { x: 0, y: 0, width: 8, height: 4, content: { $ref: "#/spec/panels/logsTotal" } }
+          - { x: 8, y: 0, width: 8, height: 4, content: { $ref: "#/spec/panels/errorsTotal" } }
+          - { x: 16, y: 0, width: 8, height: 4, content: { $ref: "#/spec/panels/warnsTotal" } }
+          - { x: 0, y: 4, width: 24, height: 8, content: { $ref: "#/spec/panels/podTable" } }
+    - kind: Grid
+      spec:
+        display:
+          title: Log 內容
+        items:
+          - { x: 0, y: 0, width: 24, height: 14, content: { $ref: "#/spec/panels/logs" } }
