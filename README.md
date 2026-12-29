@@ -146,10 +146,10 @@ kubectl -n monitoring rollout status deploy/k8s-state-collector
 
 ### Step 7. Check every connection
 
-Wait one minute for the first Kubernetes state to arrive, then run:
+Wait one minute for the first Kubernetes state to arrive, then run the check that is built into the image. It sends no mail and changes nothing:
 
 ```bash
-kubectl -n monitoring exec -i deploy/ai-agent -- python - < scripts/check_connections.py
+kubectl -n monitoring exec deploy/ai-agent -- python /app/check_connections.py
 ```
 
 Continue only when all five lines say `OK`:
@@ -378,7 +378,7 @@ kubectl apply -k .
 kubectl apply -f alerting/vmalertmanagerconfig.yaml
 kubectl -n monitoring rollout restart deploy/ai-agent
 kubectl -n monitoring rollout status deploy/ai-agent
-kubectl -n monitoring exec -i deploy/ai-agent -- python - < scripts/check_connections.py
+kubectl -n monitoring exec deploy/ai-agent -- python /app/check_connections.py
 ```
 
 The last line shows `login succeeded (using ca.crt)` or `login succeeded (certificate not verified)`. This checks the agent only, not Alertmanager.
@@ -392,6 +392,8 @@ git stash pop
 kubectl apply -k .
 kubectl apply -f alerting/
 ```
+
+From v0.1.14 or older: the connection check moved into the image. `python /app/check_connections.py` works once the agent runs the new image, so run `kubectl apply -k .` first.
 
 From v0.1.13 or older: `AIAgentLLMDown` needs the new agent image. The other [self-monitoring](#self-monitoring) alerts work as soon as `alerting/` is applied. Before applying, make sure `alerting/vmalertmanagerconfig.yaml` contains your address and not `your.email@gmail.com`, otherwise these emails go nowhere.
 
@@ -438,13 +440,13 @@ Then restore your previous alerting from the backup made in step 8, if you had a
 
 | Path | Content |
 |---|---|
-| `agent/` | The agent, using only the Python standard library |
+| `agent/` | The agent and the connection check, using only the Python standard library. All of it is in the image |
 | `config/` | Queries, environment notes, repair runbook and settings |
 | `deploy/` | Agent Deployment, Service and NetworkPolicy |
 | `collector/` | Kubernetes state collector and its RBAC |
 | `remote-cluster/` | Installs only the collector in another cluster |
 | `alerting/` | Alert rules and routing |
-| `scripts/` | Connection check and query validation |
+| `scripts/` | Query validation |
 | `tests/` | Unit tests, faulty workloads and end-to-end scenarios |
 | `platform/` | kube-state-metrics and the recording rules for the dashboards, applied by the deployment guide |
 | `perses/dashboards/` | Perses dashboards: 2 log dashboards and 21 [community dashboards](perses/dashboards/README.md) (Apache-2.0) |
@@ -453,6 +455,7 @@ Then restore your previous alerting from the backup made in step 8, if you had a
 ```bash
 python3 -m unittest discover -s tests
 sh tests/rules/run.sh      # checks the rule syntax and tests the self-monitoring rules; needs PyYAML and podman or docker
+sh tests/image.sh          # builds the image and runs the connection check in it as the Deployment does; needs podman or docker
 ```
 
 `tests/e2e` creates 49 kinds of Kubernetes faults, lets the agent analyze the real alerts, runs the suggested commands in an isolated Pod and checks whether the workload recovers. **Never run it in production.** The `eval` step needs a Deployment named `ai-agent-eval`: a copy of `ai-agent` whose command is `sleep infinity`.
@@ -465,12 +468,20 @@ python3 tests/e2e/run.py report
 python3 tests/e2e/run.py down
 ```
 
-Images are published to `ghcr.io/cooloo9871/ai-observability-agent` for amd64 and arm64. Pushing a `v*` tag runs the tests and publishes a new version:
+Images are published to `ghcr.io/cooloo9871/ai-observability-agent` for amd64 and arm64. Pushing a `v*` tag runs the tests and publishes that version.
+
+To release, make one commit that points the manifests and the deployment guide at the new version, tag that commit, and push both together. The guide pins the image and the files it downloads to the same version, and the unit tests fail if they differ:
 
 ```bash
-git tag v0.1.15 && git push origin v0.1.15
-# then update the image tag in deploy/deployment.yaml, collector/collector.yaml and node-problem-detector/node-problem-detector.yaml
+OLD=$(sed -n 's/.*ai-observability-agent:\(.*\)/\1/p' deploy/deployment.yaml)    # the current version
+NEW=x.y.z                                                                      # the version to release
+sed -i "s/$(echo "$OLD" | sed 's/\./\\./g')/$NEW/g" deploy/deployment.yaml collector/collector.yaml \
+  node-problem-detector/node-problem-detector.yaml docs/deploy/ai-observability-deploy.md
+python3 -m unittest discover -s tests
+git commit -am "Release v$NEW" && git tag "v$NEW" && git push origin main "v$NEW"
 ```
+
+The image appears a few minutes after the push. Until then the new tag cannot be pulled.
 
 ## License
 

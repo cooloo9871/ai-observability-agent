@@ -17,6 +17,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m unittest discover -s tests
+      - run: sh tests/image.sh    # the image builds and contains the connection check
 
   # 推送 v* tag 時建置並發佈 image
   image:
