@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+import time
 import tomllib
 import unittest
 from unittest import mock
@@ -238,8 +239,12 @@ class Patrol(unittest.TestCase):
         self.assertNotIn("現在都已經恢復正常", db[1])
 
     def test_pod_state_decides_whether_it_is_still_broken(self):
-        pods = {"ok-0": {"status": {"phase": "Running", "containerStatuses": [{"ready": True}]}},
-                "bad-0": {"status": {"phase": "Running", "containerStatuses": [{"ready": False}]}}}
+        def ended(seconds_ago):
+            at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - seconds_ago))
+            return {"status": {"phase": "Running", "containerStatuses": [{"ready": True, "lastState": {"terminated": {"exitCode": 1, "finishedAt": at}}}]}}
+        pods = {"ok-0": {"status": {"phase": "Running", "containerStatuses": [{"ready": True, "lastState": {}}]}},
+                "bad-0": {"status": {"phase": "Running", "containerStatuses": [{"ready": False}]}},
+                "looping-0": ended(60), "blip-0": ended(1800)}
 
         def fetch(kind, ns, name):
             if name not in pods:
@@ -248,6 +253,8 @@ class Patrol(unittest.TestCase):
         with mock.patch.object(main.k8s, "fetch", side_effect=fetch):
             self.assertFalse(main._broken_now({"namespace": "a", "pod": "ok-0"}))
             self.assertTrue(main._broken_now({"namespace": "a", "pod": "bad-0"}))
+            self.assertTrue(main._broken_now({"namespace": "a", "pod": "looping-0"}))      # 兩次退出之間是 Ready，仍然算壞著
+            self.assertFalse(main._broken_now({"namespace": "a", "pod": "blip-0"}))        # 半小時前重啟過一次，之後都正常
             self.assertTrue(main._broken_now({"namespace": "a", "pod": "unknown-0"}))      # 查不到就當作還有問題
             self.assertTrue(main._broken_now({"instance": "10.0.0.1:9100"}))
 

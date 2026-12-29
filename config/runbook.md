@@ -14,6 +14,7 @@
 - nodeSelector 或 affinity 沒有符合的 Node：不要隨便幫 Node 貼 label，那可能與實際硬體不符。預設做法是修改或移除 Deployment 的條件；只有確定硬體符合時才貼 label，並在步驟中說明。
 - PVC 的 storageClassName、accessModes 建立後不能改。從未 Bound 的 PVC 沒有資料，可以刪掉重建；已 Bound 的要先備份。
 - 有 PVC 的 Pod 一直啟動失敗：刪掉 Pod 只會帶著同一份資料重來，先從 log 判斷是程式或設定的問題，還是磁碟上的資料有問題（損壞、版本不合、和其他副本對不上）。資料有問題、而且它只是可以重新同步的副本（其他副本正常）時，才連同它的 PVC 一起刪掉重建，由 operator 或 StatefulSet 重新複製一份；步驟要寫明這個副本的資料會永久刪除，並先確認其他副本正常、有備份。唯一的一份或主要的那一份不可以刪，改成還原備份或請管理者處理。
+- 刪除還被 Pod 掛著的 PVC：PVC 會停在 Terminating，kubectl 也會卡著不回來，要等用它的 Pod 消失才會真的刪掉。所以先 kubectl -n <namespace> delete pvc <name> --wait=false，再刪 Pod。先刪 Pod 的話，控制器會馬上用同一個 PVC 把 Pod 建回來。
 - Job 的 Pod template 不能修改，要刪除後重新建立。重建時要保留原本的 image、command 和設定。
 - 程式啟動很慢而被 liveness probe 砍掉：加 startupProbe，不要只拉長 liveness 的時間。
 - 不確定正確值（密碼、網址、image 版本、設定內容）時用 <說明> 表示，不要猜。

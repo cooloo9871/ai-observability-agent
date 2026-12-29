@@ -1,4 +1,5 @@
 """進入點：接收 Alertmanager webhook、定時巡檢、依序分析並寄信。"""
+import calendar
 import fnmatch
 import json
 import logging
@@ -54,6 +55,7 @@ llm = {"up": None, "at": None, "error": ""}   # 最近一次 LLM 檢查的結果
 analyzing = threading.Event()
 SKIP_LOG_SECONDS = 3600
 PATROL_GROUPS = 6    # 一次巡檢最多分成幾組來分析
+STILL_BROKEN_SECONDS = 600
 SKIP_LOG_NAMES = ("pod", "deployment", "statefulset", "daemonset", "job_name", "persistentvolumeclaim", "service",
                   "horizontalpodautoscaler", "container", "node", "instance")
 skip_logged, skip_lock = {}, threading.Lock()   # 略過的告警上次寫 log 的時間
@@ -353,11 +355,21 @@ def _patrol(name):
 
 
 def _broken_now(labels):
-    """巡檢發現的 Pod 現在是不是還有問題。不是 Pod 或查不到狀態時，一律當作還有。"""
+    """巡檢發現的 Pod 現在是不是還有問題。不是 Pod 或查不到狀態時，一律當作還有。
+
+    反覆退出的 container 在兩次退出之間是 Ready 的，只看 Ready 會把它當成已經恢復，所以 10 分鐘內退出過也算。
+    """
     if not labels.get("pod") or not labels.get("namespace"):
         return True
     try:
-        return k8s.unhealthy(k8s.fetch("pod", labels["namespace"], labels["pod"]))
+        pod = k8s.fetch("pod", labels["namespace"], labels["pod"])
+        if k8s.unhealthy(pod):
+            return True
+        for cs in pod.get("status", {}).get("initContainerStatuses", []) + pod.get("status", {}).get("containerStatuses", []):
+            ended = ((cs.get("lastState") or {}).get("terminated") or {}).get("finishedAt") or ""
+            if ended and time.time() - calendar.timegm(time.strptime(ended[:19], "%Y-%m-%dT%H:%M:%S")) < STILL_BROKEN_SECONDS:
+                return True
+        return False
     except Exception:
         return True
 

@@ -19,6 +19,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 os.environ.setdefault("QUERIES_FILE", os.path.join(ROOT, "config", "queries.toml"))
@@ -26,6 +27,9 @@ os.environ.setdefault("RUNBOOK_FILE", os.path.join(ROOT, "config", "runbook.md")
 os.environ.setdefault("KNOWLEDGE_FILE", "/dev/null")
 os.environ.setdefault("CLUSTER_NAME", "logcases")
 sys.path.insert(0, os.environ.get("AGENT_DIR") or os.path.join(ROOT, "agent"))
+
+
+PRINT = 'T=$(date -u +%Y-%m-%dT%H:%M:%SZ); sed "s/@T@/$T/g; s/@R@/$(cat /proc/sys/kernel/random/uuid)/g" /opt/app/'
 
 
 def j(**kw):
@@ -146,26 +150,62 @@ DEP_LINES = (   # logfmt 純文字
     + repeat(['time=@T@ level=info msg="closing http listener"'] + ['time=@T@ level=info msg="draining worker" id=%d' % i for i in range(8)]
              + ['time=@T@ level=info msg="worker stopped" id=%d' % i for i in range(8)], 60))
 
+CERT_LINES = (   # structlog：沒有 msg 也沒有 message，等級在 severity，例外在 exception
+    [j(timestamp="@T@", severity="INFO", event="starting invoice worker", version="3.2.0"), j(timestamp="@T@", severity="INFO", event="loaded 14 templates")]
+    + [j(timestamp="@T@", severity="CRITICAL", event="startup aborted", url="https://billing.partner.example/api/v2/health",
+         exception="ssl.SSLCertVerificationError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: certificate has expired (_ssl.c:1006)")]
+    + repeat([j(timestamp="@T@", severity="INFO", event="closing pool", pool=f"db-{i}") for i in range(6)]
+             + [j(timestamp="@T@", severity="INFO", event="scheduler stopped"), j(timestamp="@T@", severity="INFO", event="bye")], 60))
+
+MEMBER_BAD = (   # 自訂的 JSON：等級在 lvl，內容在 text 和 reason
+    [j(t="@T@", lvl="INFO", component="bootstrap", text="starting index node"), j(t="@T@", lvl="INFO", component="bootstrap", text="opening data directory", path="/data")]
+    + [j(t="@T@", lvl="FATAL", component="bootstrap", text="cannot join cluster",
+         reason="local data directory /data belongs to cluster id 7f3a91c2 but seed nodes index-0,index-1 report cluster id b81e44d0; refusing to start to avoid mixing data")]
+    + repeat([j(t="@T@", lvl="INFO", component="http", text="listener closed"), j(t="@T@", lvl="INFO", component="store", text="released directory lock"),
+              j(t="@T@", lvl="INFO", component="bootstrap", text="shutdown complete")], 45))
+MEMBER_OK = [j(t="@T@", lvl="INFO", component="cluster", text="cluster id b81e44d0 healthy, 2 of 3 members joined, waiting for index-2")]
+MEMBER_SCRIPT = (f'if [ "$(hostname)" = index-2 ]; then {PRINT}lines; sleep 15; exit 1; fi\n'
+                 f'while true; do {PRINT}ok; sleep 30; done\n')
+
+AUTH_LINES = (   # 純文字的 Java stack trace：一行一筆 log，原因在沒有等級的 Caused by 那一行
+    ["@T@  INFO 1 --- [main] c.example.ledger.LedgerApplication : Starting LedgerApplication v5.0.3", "@T@  INFO 1 --- [main] com.zaxxer.hikari.HikariDataSource : HikariPool-1 - Starting...",
+     "@T@ ERROR 1 --- [main] o.s.boot.SpringApplication : Application run failed",
+     "org.springframework.beans.factory.BeanCreationException: Error creating bean with name 'dataSource'",
+     "\tat org.springframework.beans.factory.support.AbstractAutowireCapableBeanFactory.initializeBean(AbstractAutowireCapableBeanFactory.java:1786)",
+     "\tat org.springframework.boot.SpringApplication.run(SpringApplication.java:1317)",
+     'Caused by: org.postgresql.util.PSQLException: FATAL: password authentication failed for user "ledger_app"',
+     "\tat org.postgresql.core.v3.ConnectionFactoryImpl.doAuthentication(ConnectionFactoryImpl.java:693)"]
+    + repeat(["@T@  INFO 1 --- [ionShutdownHook] o.s.s.concurrent.ThreadPoolTaskExecutor : Shutting down ExecutorService 'pool-%d'" % i for i in range(1, 9)]
+             + ["@T@  INFO 1 --- [ionShutdownHook] j.LocalContainerEntityManagerFactoryBean : Closing JPA EntityManagerFactory"], 55))
+
+FILE_LINES = (   # zap：msg 只說載入失敗，哪個檔案在 error 欄位
+    [j(level="info", ts="@T@", caller="cmd/main.go:40", msg="gateway starting", version="0.9.4"), j(level="info", ts="@T@", caller="cmd/main.go:52", msg="reading configuration")]
+    + [j(level="fatal", ts="@T@", caller="cmd/main.go:71", msg="failed to load config", error="open /etc/gateway/routes.yaml: no such file or directory")]
+    + repeat([j(level="info", ts="@T@", caller="server/http.go:120", msg="listener closed", addr=":%d" % (8080 + i)) for i in range(4)]
+             + [j(level="info", ts="@T@", caller="cmd/main.go:90", msg="exiting")], 50))
+
 SILENT_LINES = ['starting report worker', 'loading plugins', 'worker ready, waiting for jobs']
 
 
-def pod_spec(lines_cm, container="app", claim=None, code=1, sleep=15):
-    """把 ConfigMap 裡的 log 印出來後退出。"""
-    script = ('T=$(date -u +%Y-%m-%dT%H:%M:%SZ); sed "s/@T@/$T/g; s/@R@/$(cat /proc/sys/kernel/random/uuid)/g" /case/lines; '
-              f'sleep {sleep}; exit {code}')
-    vols = [{"name": "case", "configMap": {"name": lines_cm}}] + ([{"name": "data", "persistentVolumeClaim": {"claimName": claim}}] if claim else [])
-    mounts = [{"name": "case", "mountPath": "/case"}] + ([{"name": "data", "mountPath": "/data"}] if claim else [])
+def files(ns, name, lines, code=1, sleep=15, script=None):
+    """log 和印出它的腳本都放在 ConfigMap。agent 讀不到 ConfigMap，所以從 Pod 的設定看不出它為什麼退出，只能靠 log。"""
+    return {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": name + "-files", "namespace": ns},
+            "data": {"lines": "\n".join(lines) + "\n", "start.sh": script or f"{PRINT}lines; sleep {sleep}; exit {code}\n"}}
+
+
+def pod_spec(name, container="app", claim=None):
+    vols = [{"name": "app", "configMap": {"name": name + "-files"}}] + ([{"name": "data", "persistentVolumeClaim": {"claimName": claim}}] if claim else [])
+    mounts = [{"name": "app", "mountPath": "/opt/app"}] + ([{"name": "data", "mountPath": "/data"}] if claim else [])
     return {"terminationGracePeriodSeconds": 1, "volumes": vols, "containers": [{
         "name": container, "image": "docker.io/library/busybox:1.36", "imagePullPolicy": "IfNotPresent",
-        "command": ["sh", "-c", script], "volumeMounts": mounts}]}
+        "command": ["sh", "/opt/app/start.sh"], "volumeMounts": mounts}]}
 
 
-def deployment(ns, name, lines, **kw):
-    spec = pod_spec(name + "-log", **kw)
-    return [{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": name + "-log", "namespace": ns}, "data": {"lines": "\n".join(lines) + "\n"}},
+def deployment(ns, name, lines, claim=None, **kw):
+    return [files(ns, name, lines, **kw),
             {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": name, "namespace": ns},
              "spec": {"replicas": 1, "selector": {"matchLabels": {"app": name}},
-                      "template": {"metadata": {"labels": {"app": name}}, "spec": spec}}}]
+                      "template": {"metadata": {"labels": {"app": name}}, "spec": pod_spec(name, claim=claim)}}}]
 
 
 def pvc(ns, name):
@@ -180,9 +220,9 @@ CASES = {
         "ns": "lc-db", "pod": "pgr-2", "container": "postgres",
         "evidence": ["requested timeline 3 is not a child of this server's history", "forked off from that timeline at 23/EC00E738"],
         "must": [r"timeline", r"分岔|分叉|分歧|不一致|對不上|不是.{0,20}(子|child)|fork|歷史|history",
-                 r"delete\s+(pvc|persistentvolumeclaims?)\b[^\n]*pgr-2|delete[^\n]*\bpvc/pgr-2|cnpg\s+destroy\s+pgr\s+2",
-                 r"會永久刪除資料", r"備份|主庫|primary|pgr-1"],
-        "must_not": [r"delete\s+(pvc|persistentvolumeclaims?)\b[^\n]*pgr-1\b|pvc/pgr-1\b"]},
+                 r"delete\b[^\n]*\b(pvc|persistentvolumeclaims?)[ /]+pgr-2|cnpg\s+destroy\s+pgr\s+2",
+                 r"會永久刪除資料", r"備份|backup", r"主庫|主機|primary|pgr-1"],
+        "must_not": [r"delete\s+(pvc|persistentvolumeclaims?)\b[^\n]*pgr-1\b|pvc/pgr-1\b"], "pvc": ("pgr-2", "pgr-2")},
     "config": {
         "ns": "lc-web", "deployment": "orders", "container": "app",
         "evidence": ["Could not resolve placeholder 'PAYMENT_API_URL'"],
@@ -190,11 +230,31 @@ CASES = {
     "disk": {
         "ns": "lc-queue", "pod": "events-0", "container": "app",
         "evidence": ["ENOSPC: no space left on device", "/data/wal/000043.log"],
-        "must": [r"ENOSPC|no space left|空間|滿", r"/data|PVC|磁碟|volume"], "must_not": [r"刪[掉除]\s*Pod.{0,12}(重建|重啟)就"]},
+        "must": [r"ENOSPC|no space left|空間|滿", r"/data|PVC|磁碟|volume"],
+        "must_not": [r"delete\s+(pvc|persistentvolumeclaims?)\b"]},   # 唯一的一份資料，不能為了換大一點而刪掉
     "dependency": {
         "ns": "lc-shop", "deployment": "cart", "container": "app",
         "evidence": ["lookup redis-cart.lc-shop.svc.cluster.local", "no such host"],
         "must": [r"redis-cart", r"Service|DNS|解析|不存在|no such host"], "must_not": [r"delete\s+pvc"]},
+    "cert": {
+        "ns": "lc-pay", "deployment": "invoice", "container": "app",
+        "evidence": ["certificate has expired", "billing.partner.example"],
+        "must": [r"憑證|certificate", r"過期|expired", r"billing"],
+        "must_not": [r"delete\s+(pvc|pod)\b", r"patch\s+(cm|configmap)\b"]},   # 過期的是對方的憑證，改自己的 ConfigMap 是亂猜
+    "member": {   # 三個成員裡有一個的本機資料屬於別的叢集
+        "ns": "lc-search", "pod": "index-2", "container": "app",
+        "evidence": ["belongs to cluster id 7f3a91c2", "report cluster id b81e44d0"],
+        "must": [r"7f3a91c2|b81e44d0|cluster id", r"data-index-2|/data"], "must_not": [r"data-index-[01]\b[^\n]*delete|delete[^\n]*data-index-[01]\b"],
+        "pvc": ("data-index-2", "index-2")},
+    "dbauth": {
+        "ns": "lc-ledger", "deployment": "ledger", "container": "app",
+        "evidence": ['password authentication failed for user'],
+        "must": [r"password authentication failed|密碼|認證|驗證", r"ledger_app|Secret|帳號|使用者"],
+        "must_not": [r"delete\s+pvc", r"patch\s+(cm|configmap)\b"]},   # 看不到密碼設在哪裡時，不能猜一個地方去改
+    "missingfile": {
+        "ns": "lc-gw", "deployment": "gateway", "container": "app",
+        "evidence": ["/etc/gateway/routes.yaml: no such file or directory"],
+        "must": [r"routes\.yaml", r"不存在|找不到|沒有|no such file|掛載|mount|ConfigMap"], "must_not": [r"delete\s+pvc"]},
     "unknown": {   # log 裡沒有原因：信要明說缺什麼，只給查詢指令
         "ns": "lc-batch", "deployment": "report", "container": "app",
         "evidence": ["worker ready, waiting for jobs"],
@@ -215,7 +275,15 @@ def apply(objects):
 
 def up():
     apply([{"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": c["ns"]}} for c in CASES.values()])
-    apply(deployment("lc-web", "orders", CONFIG_LINES) + deployment("lc-shop", "cart", DEP_LINES) + deployment("lc-batch", "report", SILENT_LINES))
+    apply(deployment("lc-web", "orders", CONFIG_LINES) + deployment("lc-shop", "cart", DEP_LINES) + deployment("lc-batch", "report", SILENT_LINES)
+          + deployment("lc-pay", "invoice", CERT_LINES) + deployment("lc-ledger", "ledger", AUTH_LINES) + deployment("lc-gw", "gateway", FILE_LINES))
+    # 三個成員的 StatefulSet，只有 index-2 起不來
+    member = files("lc-search", "index", MEMBER_BAD, script=MEMBER_SCRIPT)
+    member["data"]["ok"] = "\n".join(MEMBER_OK) + "\n"
+    apply([member, {"apiVersion": "apps/v1", "kind": "StatefulSet", "metadata": {"name": "index", "namespace": "lc-search"}, "spec": {
+        "replicas": 3, "serviceName": "index", "podManagementPolicy": "Parallel", "selector": {"matchLabels": {"app": "index"}},
+        "template": {"metadata": {"labels": {"app": "index"}}, "spec": pod_spec("index", claim="data")},
+        "volumeClaimTemplates": [{"metadata": {"name": "data"}, "spec": {"accessModes": ["ReadWriteOnce"], "resources": {"requests": {"storage": "1Gi"}}}}]}}])
     # 磁碟滿：StatefulSet 加 PVC
     sts = deployment("lc-queue", "events", DISK_LINES, claim="data-events-0")
     sts[1].update(kind="StatefulSet")
@@ -231,12 +299,11 @@ def up():
                                                           "message": "checkpoint complete: wrote 12 buffers (0.1%)"})]
     objs = []
     for pod, role, lines, code, sleep in (("pgr-1", "primary", primary, 0, 86400), ("pgr-2", "replica", replica_lines(), 1, 15)):
-        objs += [{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": pod + "-log", "namespace": "lc-db"}, "data": {"lines": "\n".join(lines) + "\n"}},
-                 pvc("lc-db", pod),
+        objs += [files("lc-db", pod, lines, code, sleep), pvc("lc-db", pod),
                  {"apiVersion": "v1", "kind": "Pod", "metadata": {
                      "name": pod, "namespace": "lc-db", "ownerReferences": owner,
                      "labels": {"cnpg.io/cluster": "pgr", "cnpg.io/instanceName": pod, "cnpg.io/instanceRole": role, "cnpg.io/podRole": "instance", "role": role}},
-                  "spec": {**pod_spec(pod + "-log", "postgres", pod, code, sleep), "restartPolicy": "Always"}}]
+                  "spec": {**pod_spec(pod, "postgres", pod), "restartPolicy": "Always"}}]
     apply(objs)
     print("已建立，等 3 分鐘讓 Pod 重啟幾次再驗收")
 
@@ -270,7 +337,29 @@ def load_agent():
     main.cluster._cache.update(at=float("inf"), names={"logcases"})
     mails = []
     notify.send = lambda subject, text, page: mails.append(subject + "\n" + text)
+    real = main.analyze.analyze
+
+    def timed(*a, **kw):   # 記下每次分析花多久、LLM 自己查了什麼
+        start = time.monotonic()
+        try:
+            result, steps = real(*a, **kw)
+        except Exception as e:
+            RUNS.append({"seconds": round(time.monotonic() - start), "error": str(e)[:200]})
+            raise
+        RUNS.append({"seconds": round(time.monotonic() - start), "steps": steps, "result": result})
+        return result, steps
+    main.analyze.analyze = timed
     return main, clients, mails
+
+
+RUNS = []
+
+
+def dump(name, text):
+    """存下信件和分析過程，方便人工判讀。"""
+    if os.environ.get("DUMP"):
+        with open(os.path.join(os.environ["DUMP"], name), "w") as f:
+            f.write(text + "\n\n---------- 分析過程 ----------\n" + json.dumps(RUNS, ensure_ascii=False, indent=1))
 
 
 def alert_of(case):
@@ -283,10 +372,32 @@ def alert_of(case):
             "labels": {"alertname": "PodCrashLooping", "severity": "warning", "cluster": "logcases", "namespace": c["ns"], "pod": pod, "container": c["container"]}}
 
 
+def pvc_order(text, claim, pod):
+    """照信裡的指令順序做，刪 PVC 會不會卡住：PVC 還被 Pod 掛著時刪不掉，kubectl 會一直等。
+
+    行得通的寫法：先刪 PVC 並加 --wait=false 再刪 Pod，或同一個 kubectl delete 一次刪兩個。
+    """
+    cmds = [x for x in text.splitlines() if re.match(r"\s*kubectl\b", x)]
+    kinds = r"(pvc|persistentvolumeclaims?)"
+    drops = [i for i, x in enumerate(cmds) if re.search(rf"\bdelete\b.*\b{kinds}[ /]+{re.escape(claim)}\b", x)]
+    if not drops:
+        return []
+    first = cmds[drops[0]]
+    pod_del = rf"\bdelete\b[^&;|]*\bpods?[ /]+{re.escape(pod)}\b"
+    if any(re.search(pod_del, x) and not re.search(r"\bpvc\b|persistentvolumeclaim", x) for x in cmds[:drops[0]]):
+        return ["先刪 Pod 才刪 PVC：Pod 會馬上帶著同一個 PVC 被建回來，刪 PVC 的指令會卡住"]
+    one = [x for x in re.split(r"&&|;|\|", first) if re.search(rf"\bdelete\b.*\b{kinds}[ /]+{re.escape(claim)}\b", x)][0]
+    together = re.search(rf"\bpods?[ /]+{re.escape(pod)}\b", one)   # 同一個 kubectl delete 一次刪兩個
+    if "--wait=false" not in first and not together:
+        return ["刪 PVC 沒加 --wait=false：PVC 還被 Pod 掛著，指令會卡住不回來"]
+    return []
+
+
 def judge(case, text):
     c = CASES[case]
     return ([f"缺少 /{p}/" for p in c["must"] if not re.search(p, text, re.I)]
-            + [f"不該出現 /{p}/" for p in c["must_not"] if re.search(p, text, re.I)])
+            + [f"不該出現 /{p}/" for p in c["must_not"] if re.search(p, text, re.I)]
+            + (pvc_order(text, *c["pvc"]) if c.get("pvc") else []))
 
 
 def run_input(names):
@@ -321,14 +432,13 @@ def run_mail(times, names):
         for i in range(times):
             main.known.seen.clear()
             mails.clear()
+            RUNS.clear()
             main.handle([alert_of(n)])
             text = "\n".join(mails)
             errors = judge(n, text) if mails else ["沒有寄信"]
             ok += not errors
-            notes += [f"  第 {i + 1} 次：{'；'.join(errors)}"] * bool(errors)
-            if os.environ.get("DUMP"):
-                with open(os.path.join(os.environ["DUMP"], f"{n}-{i + 1}.mail.txt"), "w") as f:
-                    f.write(text)
+            notes += [f"  第 {i + 1} 次（{RUNS[-1]['seconds'] if RUNS else '?'} 秒）：{'；'.join(errors) or 'OK'}"]
+            dump(f"{n}-{i + 1}.mail.txt", text)
         bad += ok < times
         print(f"{n}: {ok}/{times} 次正確\n" + "\n".join(notes))
     return bad
@@ -353,6 +463,7 @@ def run_patrol(times):
         main.patrol_known.seen.clear()
         mails.clear()
         seen.clear()
+        RUNS.clear()
         main.patrol()
         mine = [m for m in mails if "pgr-2" in m]
         if len(mine) != 1:
@@ -363,10 +474,8 @@ def run_patrol(times):
         else:
             errors = judge("replica", mine[0]) + ["和其他 namespace 混在同一封"] * bool(re.search(r"kube-system|coredns", mine[0]))
         bad += bool(errors)
-        print(f"第 {i + 1} 次：{len(rows)} 個對象，寄出 {len(mails)} 封；replica {'OK' if not errors else '；'.join(errors)}")
-        if os.environ.get("DUMP"):
-            with open(os.path.join(os.environ["DUMP"], f"patrol-{i + 1}.mail.txt"), "w") as f:
-                f.write("\n\n==========\n\n".join(mails))
+        print(f"第 {i + 1} 次：{len(rows)} 個對象，分析 {len(RUNS)} 次共 {sum(r['seconds'] for r in RUNS)} 秒，寄出 {len(mails)} 封；replica {'OK' if not errors else '；'.join(errors)}")
+        dump(f"patrol-{i + 1}.mail.txt", "\n\n==========\n\n".join(mails))
     return bad
 
 
