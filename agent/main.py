@@ -278,7 +278,10 @@ def _prepare(alerts):
     done = {_tag(a["labels"]) for a in picked}
     leftover = leftover_rules(alerts, queries)
     sections += (leftover["sections"] if leftover else []) + data_note(data, [t for t in (_tag(a["labels"]) for a in alerts) if t not in done]) + data
-    for labels in list({a["labels"].get("alertname"): a["labels"] for a in reversed(alerts)}.values())[::-1][:4]:
+    first = {}
+    for a in alerts:
+        first.setdefault(a["labels"].get("alertname"), a["labels"])
+    for labels in list(first.values())[:4]:
         try:
             text = collect.rule_section(labels)
         except Exception:   # 查不到規則不影響分析
