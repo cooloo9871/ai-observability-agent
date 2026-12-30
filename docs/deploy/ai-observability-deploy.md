@@ -68,9 +68,9 @@
 | node-exporter | 節點硬體和作業系統的指標 | v1.9.1 | DaemonSet（hostNetwork） | 9100 |
 | VLSingle | 儲存和查詢 log，保留 7 天 | victoria-logs v1.55.0 | Deployment + PVC 20Gi | 9428；NodePort 30081 |
 | VLAgent | 收集每個節點上的容器 log | vlagent v1.55.0 | DaemonSet | 9429 |
-| ai-agent | 收告警、查資料、問 LLM、寄信 | `ghcr.io/cooloo9871/ai-observability-agent:0.1.16` | Deployment（只能 1 個副本） | 8080 |
-| k8s-state-collector | 把 K8s 資源狀態和 Events 送進 VLSingle | 同上，0.1.16 | Deployment | 無 |
-| Node Problem Detector | 把節點的 kernel 問題寫成 Node condition 和 Event；`kernel-log` 容器印出 kernel log | node-problem-detector v1.37.0；`kernel-log` 用 ai-agent 映像檔 0.1.16 | DaemonSet（privileged） | 20257（指標） |
+| ai-agent | 收告警、查資料、問 LLM、寄信 | `ghcr.io/cooloo9871/ai-observability-agent:0.1.17` | Deployment（只能 1 個副本） | 8080 |
+| k8s-state-collector | 把 K8s 資源狀態和 Events 送進 VLSingle | 同上，0.1.17 | Deployment | 無 |
+| Node Problem Detector | 把節點的 kernel 問題寫成 Node condition 和 Event；`kernel-log` 容器印出 kernel log | node-problem-detector v1.37.0；`kernel-log` 用 ai-agent 映像檔 0.1.17 | DaemonSet（privileged） | 20257（指標） |
 | VMAlertmanager | 告警分組和路由 | alertmanager v0.34.2 | StatefulSet | 9093 |
 | vmalert | 對 VMSingle 執行 recording rule 和告警規則 | vmalert v1.157.0 | Deployment | 8080 |
 | vmalert-logs | 對 VLSingle 執行 log 規則 | vmalert v1.157.0 | Deployment | 8080 |
@@ -142,14 +142,14 @@ $ mkdir -p ~/observability && cd ~/observability
 | 用在 | 檔案 | 版本 | 部署什麼 |
 |---|---|---|---|
 | 4.2 | `platform/kube-state-metrics.yaml` | commit `f9edb67` | kube-state-metrics v2.21.0 和它的 RBAC、Service |
-| 6.1 | `config/queries.toml`、`knowledge.md`、`runbook.md` | `v0.1.16` | ai-agent 的查詢範本、環境說明、修復手冊，組成 ConfigMap `ai-agent-config` |
-| 6.5 | `node-problem-detector/node-problem-detector.yaml` | `v0.1.16` | Node Problem Detector 的 DaemonSet、RBAC、VMPodScrape |
+| 6.1 | `config/queries.toml`、`knowledge.md`、`runbook.md` | `v0.1.17` | ai-agent 的查詢範本、環境說明、修復手冊，組成 ConfigMap `ai-agent-config` |
+| 6.5 | `node-problem-detector/node-problem-detector.yaml` | `v0.1.17` | Node Problem Detector 的 DaemonSet、RBAC、VMPodScrape |
 | 7.3 | `platform/vmrule-k8s.yaml`、`vmrule-apiserver.yaml`、`vmrule-node-exporter.yaml` | commit `f9edb67` | 面板要用的 recording rule，共 40 條 |
-| 7.4 | `alerting/vmrule-generic.yaml`、`vmrule-logs.yaml` | `v0.1.16` | 33 條告警規則，以及統計 error log 的規則 |
+| 7.4 | `alerting/vmrule-generic.yaml`、`vmrule-logs.yaml` | `v0.1.17` | 33 條告警規則，以及統計 error log 的規則 |
 | 8.5 | `perses/dashboards/` 裡的 23 個 YAML | commit `f9edb67` | Perses 的 23 個面板 |
-| 選用 C、D | `tests/faulty-apps.yaml`、`tests/node-kernel-error.yaml` | `v0.1.16` | 測試用的故障服務 |
+| 選用 C、D | `tests/faulty-apps.yaml`、`tests/node-kernel-error.yaml` | `v0.1.17` | 測試用的故障服務 |
 
-- 標 `v0.1.16` 的檔案是 ai-observability-agent 這個版本原本就有的，和 ai-agent 的映像檔版本一致。
+- 標 `v0.1.17` 的檔案是 ai-observability-agent 這個版本原本就有的，和 ai-agent 的映像檔版本一致。
 - 標 commit 的檔案是配合這份手冊新增的，還沒有包含在任何版本裡，所以固定在一個 commit。
 - 兩種網址的內容都不會變動。
 
@@ -1070,10 +1070,10 @@ ai-agent 的特性：
 
 > 這三個檔案都不要寫入密碼。
 
-這三個檔案放在 GitHub 的 [`config/`](https://github.com/cooloo9871/ai-observability-agent/tree/v0.1.16/config)。下載後直接做成 ConfigMap `ai-agent-config`：
+這三個檔案放在 GitHub 的 [`config/`](https://github.com/cooloo9871/ai-observability-agent/tree/v0.1.17/config)。下載後直接做成 ConfigMap `ai-agent-config`：
 
 ```bash
-$ for f in queries.toml knowledge.md runbook.md; do curl -fsSLO https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.16/config/$f; done
+$ for f in queries.toml knowledge.md runbook.md; do curl -fsSLO https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.17/config/$f; done
 
 $ nano knowledge.md        # 改成你的環境。原本的內容是「這是測試用的 Kubernetes lab」「儲存使用 local-path」兩行
 
@@ -1194,7 +1194,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: ai-agent
-          image: ghcr.io/cooloo9871/ai-observability-agent:0.1.16
+          image: ghcr.io/cooloo9871/ai-observability-agent:0.1.17
           envFrom:
             - configMapRef:
                 name: ai-agent-settings
@@ -1367,7 +1367,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: collector
-          image: ghcr.io/cooloo9871/ai-observability-agent:0.1.16
+          image: ghcr.io/cooloo9871/ai-observability-agent:0.1.17
           command: ["python", "/app/collector.py"]
           env:
             - name: CLUSTER_NAME
@@ -1398,7 +1398,7 @@ kernel log ─▶ kernel-log 容器 ─▶ stdout ─▶ VLAgent ─▶ VLSingle
 
 > 兩個容器都是 privileged，因為要讀 `/dev/kmsg`。
 
-manifest 不需要修改，6.6 會直接從 GitHub 套用：[`node-problem-detector/node-problem-detector.yaml`](https://github.com/cooloo9871/ai-observability-agent/blob/v0.1.16/node-problem-detector/node-problem-detector.yaml)。
+manifest 不需要修改，6.6 會直接從 GitHub 套用：[`node-problem-detector/node-problem-detector.yaml`](https://github.com/cooloo9871/ai-observability-agent/blob/v0.1.17/node-problem-detector/node-problem-detector.yaml)。
 它部署 ServiceAccount、ClusterRoleBinding（綁定 Kubernetes 內建的 `system:node-problem-detector`）、DaemonSet（`node-problem-detector:v1.37.0` 加上 `kernel-log` 容器）和 VMPodScrape，都在 `monitoring`。
 
 ## 6.6 部署
@@ -1408,7 +1408,7 @@ $ kubectl apply -f k8s-state-collector.yaml
 
 $ kubectl apply -f ai-agent.yaml
 
-$ kubectl apply -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.16/node-problem-detector/node-problem-detector.yaml
+$ kubectl apply -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.17/node-problem-detector/node-problem-detector.yaml
 
 $ kubectl -n monitoring rollout status deploy/k8s-state-collector
 $ kubectl -n monitoring rollout status deploy/ai-agent
@@ -1609,14 +1609,14 @@ alert-gmail-config   4s    operational
 
 ## 7.4 告警規則
 
-[`alerting/vmrule-generic.yaml`](https://github.com/cooloo9871/ai-observability-agent/blob/v0.1.16/alerting/vmrule-generic.yaml) 是通用的告警規則（VMRule `generic-alerts`，33 條告警），涵蓋所有 namespace，新服務部署後自動納入：
+[`alerting/vmrule-generic.yaml`](https://github.com/cooloo9871/ai-observability-agent/blob/v0.1.17/alerting/vmrule-generic.yaml) 是通用的告警規則（VMRule `generic-alerts`，33 條告警），涵蓋所有 namespace，新服務部署後自動納入：
 
 - 27 條一般告警：Pod、workload、節點、儲存、log 和監控本身的問題，由 ai-agent 分析後寄信。
 - 6 條 `AIAgent*` 告警：平台自己的問題，由 Alertmanager 直接寄信。
 
 每一條的觸發條件、持續時間和嚴重程度，以及哪些情況不會寄信，見[附錄 D：會寄信的事件](#alert-list)。
 
-[`alerting/vmrule-logs.yaml`](https://github.com/cooloo9871/ai-observability-agent/blob/v0.1.16/alerting/vmrule-logs.yaml)（VMRule `log-error-recording`）每分鐘統計各容器最近 5 分鐘的 error log 筆數，寫成指標 `log_errors:count5m`，告警 `LogErrorSpike` 會用到。它帶有 `datasource: vlogs` 這個 label，所以只會由 vmalert-logs 執行。
+[`alerting/vmrule-logs.yaml`](https://github.com/cooloo9871/ai-observability-agent/blob/v0.1.17/alerting/vmrule-logs.yaml)（VMRule `log-error-recording`）每分鐘統計各容器最近 5 分鐘的 error log 筆數，寫成指標 `log_errors:count5m`，告警 `LogErrorSpike` 會用到。它帶有 `datasource: vlogs` 這個 label，所以只會由 vmalert-logs 執行。
 
 五個檔案都不需要修改，直接從 GitHub 套用：
 
@@ -1627,9 +1627,9 @@ $ kubectl apply -f https://raw.githubusercontent.com/cooloo9871/ai-observability
 
 $ kubectl apply -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/f9edb67cc436610926844c4c5056d72c20b3bf5a/platform/vmrule-node-exporter.yaml
 
-$ kubectl apply -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.16/alerting/vmrule-generic.yaml
+$ kubectl apply -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.17/alerting/vmrule-generic.yaml
 
-$ kubectl apply -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.16/alerting/vmrule-logs.yaml
+$ kubectl apply -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.17/alerting/vmrule-logs.yaml
 ```
 
 ## 7.5 vmalert 和 vmalert-logs
@@ -2349,10 +2349,10 @@ INFO order 6 processed successfully
 | `web-front` | 映像檔 tag 不存在 |
 | `pay-worker` | Pod 正常執行，但 error log 暴增 |
 
-manifest 放在 GitHub：[`tests/faulty-apps.yaml`](https://github.com/cooloo9871/ai-observability-agent/blob/v0.1.16/tests/faulty-apps.yaml)。它建立 namespace `ai-agent-test` 和上表的五個 workload。
+manifest 放在 GitHub：[`tests/faulty-apps.yaml`](https://github.com/cooloo9871/ai-observability-agent/blob/v0.1.17/tests/faulty-apps.yaml)。它建立 namespace `ai-agent-test` 和上表的五個 workload。
 
 ```bash
-$ kubectl apply -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.16/tests/faulty-apps.yaml
+$ kubectl apply -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.17/tests/faulty-apps.yaml
 
 $ kubectl -n ai-agent-test get pod
 NAME                          READY   STATUS         RESTARTS      AGE
@@ -2371,10 +2371,10 @@ $ kubectl -n monitoring logs deploy/ai-agent -f
 
 在某一台節點的 kernel log 寫入一段假的錯誤訊息。它只是幾行 log，不影響節點。大約 3 分鐘後會收到 `NodeKernelError` 的分析信。
 
-manifest 放在 GitHub：[`tests/node-kernel-error.yaml`](https://github.com/cooloo9871/ai-observability-agent/blob/v0.1.16/tests/node-kernel-error.yaml)。它在 `default` 建立一個 privileged 的 Pod `node-kernel-error-test`，把幾行假的錯誤訊息寫進 `/dev/kmsg`。
+manifest 放在 GitHub：[`tests/node-kernel-error.yaml`](https://github.com/cooloo9871/ai-observability-agent/blob/v0.1.17/tests/node-kernel-error.yaml)。它在 `default` 建立一個 privileged 的 Pod `node-kernel-error-test`，把幾行假的錯誤訊息寫進 `/dev/kmsg`。
 
 ```bash
-$ kubectl apply -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.16/tests/node-kernel-error.yaml
+$ kubectl apply -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.17/tests/node-kernel-error.yaml
 ```
 
 要自己看某一台節點的 kernel log：
@@ -2387,8 +2387,8 @@ $ kubectl -n monitoring logs <pod> -c kernel-log --tail=50
 ## 清除選用驗證
 
 ```bash
-$ kubectl delete -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.16/tests/node-kernel-error.yaml --ignore-not-found
-$ kubectl delete -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.16/tests/faulty-apps.yaml --ignore-not-found
+$ kubectl delete -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.17/tests/node-kernel-error.yaml --ignore-not-found
+$ kubectl delete -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.17/tests/faulty-apps.yaml --ignore-not-found
 $ kubectl -n monitoring delete vmrule promgo-rules --ignore-not-found
 $ kubectl -n default delete vmservicescrape promgo --ignore-not-found
 $ kubectl -n default delete deployment dep-promgo dep-logapp --ignore-not-found
@@ -2417,7 +2417,7 @@ $ kubectl -n default delete service svc-promgo --ignore-not-found
 | 收到的告警不在附錄 D 裡（例如 `KubeletDown`） | 有別的規則在執行，通常是從 `PrometheusRule` 複製來的。見 [Prometheus 物件的轉換](prometheus-conversion.md)第 4 節 |
 | control plane 的 `up` 是 0 或沒有資料 | 階段 0 沒有在每一台 control plane 節點都做 |
 | 面板全部沒有資料 | `vmagent.yaml` 的 `externalLabels.cluster` 沒有設定，或階段 7 的 recording rule 還沒有值 |
-| 想改叢集名稱 | `vmagent.yaml` 的 `externalLabels.cluster` 和 `ai-agent-settings.yaml` 的兩個 `CLUSTER_NAME` 改成新名稱，`kubectl apply -f` 後執行下面那行 `rollout restart` 就好。平台認得出是同一個叢集，舊名稱不會被當成失聯。只改一部分，10 分鐘後會收到 `AIAgentClusterNameConflict`。還沒修好的問題會再寄一次，面板的舊資料留在舊名稱下。0.1.16（含）以前會把舊名稱當成失聯（`ClusterMetricsMissing`、`K8sStateStale`） |
+| 想改叢集名稱 | `vmagent.yaml` 的 `externalLabels.cluster` 和 `ai-agent-settings.yaml` 的兩個 `CLUSTER_NAME` 改成新名稱，`kubectl apply -f` 後執行下面那行 `rollout restart` 就好。平台認得出是同一個叢集，舊名稱不會被當成失聯。只改一部分，10 分鐘後會收到 `AIAgentClusterNameConflict`。還沒修好的問題會再寄一次，面板的舊資料留在舊名稱下。0.1.17（含）以前會把舊名稱當成失聯（`ClusterMetricsMissing`、`K8sStateStale`） |
 
 > 這份文件的原則是每個檔案只套用一次。如果建檔時填錯值，需要事後修正，請改好檔案再 `kubectl apply -f` 一次；改的是 `ai-agent-settings.yaml`、ConfigMap `ai-agent-config` 或 Secret 時，還要執行 `kubectl -n monitoring rollout restart deploy/ai-agent deploy/k8s-state-collector`，Pod 才會讀到新的值。
 
@@ -2658,7 +2658,7 @@ $ kubectl get pv | grep monitoring/
 
 ## D.1 一般告警（27 種）
 
-規則在 [`alerting/vmrule-generic.yaml`](https://github.com/cooloo9871/ai-observability-agent/blob/v0.1.16/alerting/vmrule-generic.yaml)，涵蓋所有 namespace。告警先送到 ai-agent，由它分析後寄信。
+規則在 [`alerting/vmrule-generic.yaml`](https://github.com/cooloo9871/ai-observability-agent/blob/v0.1.17/alerting/vmrule-generic.yaml)，涵蓋所有 namespace。告警先送到 ai-agent，由它分析後寄信。
 
 **Pod（9 種）**
 

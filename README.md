@@ -407,6 +407,8 @@ kubectl apply -k .
 kubectl apply -f alerting/
 ```
 
+From v0.1.16 or older: errors that a program logs outside the message field (for example a database log wrapped in JSON) reach the AI only with the new agent image and the new `config/queries.toml`. `kubectl apply -k .` updates both. If you built the ConfigMap `ai-agent-config` by hand, build it again from the new `queries.toml` and `runbook.md`, and keep your own `knowledge.md`.
+
 From v0.1.16 or older: [renaming a cluster](#rename-a-cluster) without false alerts needs the new agent image and the new `alerting/` rules in the central cluster. Collectors in other clusters need no upgrade, and data stored by older versions is recognised.
 
 From v0.1.14 or older: the connection check moved into the image. `python /app/check_connections.py` works once the agent runs the new image, so run `kubectl apply -k .` first.
