@@ -691,7 +691,7 @@ def _steps(src, alerts, whole, scrapes, target):
                               f"要從 {ref.get('kind')} {ref.get('name')} 移除 {listed}。{_on(central)}", "command": ""})
     else:
         backup = f"vmrule-{ns}-{name}-backup.yaml"
-        steps.append({"step": f"先備份 namespace {ns} 的 VMRule {name}，之後要還原就用這個檔案。{_on(central)}",
+        steps.append({"step": f"先備份 namespace {ns} 的 VMRule {name}。之後要還原就執行 kubectl apply -f {backup}。{_on(central)}",
                       "command": _ctx(f"kubectl -n {ns} get vmrule {name} -o yaml > {backup}", central), "safe": True})
         if whole:
             steps.append({"step": f"刪除 namespace {ns} 的 VMRule {name}。裡面 {whole} 條規則現在都沒有指標可看，刪掉後 {listed} 會在一兩分鐘內解除。{_on(central)}",
@@ -768,11 +768,17 @@ def inspect(alerts, queries, now=None):
             block = next((h for h in held if c["verdict"] in (REMOVED, UNSURE) and h["namespace"] in ("", c["namespace"])), None)
             if block:
                 c.update(verdict=KEEP, why=f"同一份規則的 {block['rule'].get('name')} 看的服務還在或無法判斷（{block['why']}），這套服務可能沒有完全移除")
-        for c in items:
-            text.append(f"－ {c['rule'].get('name')}：{c['rule'].get('query')}\n  判斷：" + {
-                REMOVED: "已被人為移除、沒有裝回。", UNSURE: "已經不在，但無法確定是不是刻意移除。",
-                KEEP: "不能當成殘留規則。", UNKNOWN: "無法判斷。"}[c["verdict"]] + c["why"])
-        text += ["系統查到的事實："] + ["  " + x for x in dict.fromkeys(x for c in items for x in c["lines"])]
+        verdicts = [{REMOVED: "已被人為移除、沒有裝回。", UNSURE: "已經不在，但無法確定是不是刻意移除。",
+                     KEEP: "不能當成殘留規則。", UNKNOWN: "無法判斷。"}[c["verdict"]] + c["why"] for c in items]
+        same = len(set(verdicts)) == 1
+        for c, v in zip(items, verdicts):
+            text.append(f"－ {c['rule'].get('name')}：{c['rule'].get('query')}" + ("" if same else f"\n  判斷：{v}"))
+        if same:
+            text.append("判斷：" + verdicts[0])
+        lines = list(dict.fromkeys(x for c in items for x in c["lines"]))   # 先指標、再 K8s 物件、最後刪除紀錄
+        text += ["系統查到的事實："] + ["  " + x for part in (
+            [x for x in lines if x.startswith("指標 ")], [x for x in lines if not x.startswith(("指標 ", "刪除紀錄"))],
+            sorted(x for x in lines if x.startswith("刪除紀錄"))) for x in part]
         ok = [c for c in items if c["verdict"] in (REMOVED, UNSURE)]
         if _platform(src, items[0]["rule"].get("name", "")):
             text.append("這是監控平台自己的規則，不可以刪除或修改；要調整請改平台的規則檔。")
