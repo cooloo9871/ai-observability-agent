@@ -24,6 +24,7 @@ DESTROYS_DATA = re.compile(r"\bdelete\b.*\b(pvc|pv|persistentvolumeclaims?|persi
 NO_CLUSTER = "未標示叢集"
 NOTE = "注意"
 PLACE = "對象"   # 由程式查 K8s 得到的告警對象位置
+LEFTOVER = "殘留的告警規則"   # 由程式查到的事實：規則來源、服務現況、刪除紀錄（見 orphan.py）
 
 # 信件中固定使用英文的名詞，不論 LLM 怎麼寫都會統一
 TERMS = {"容器": "container", "節點": "Node", "映像檔": "image", "命名空間": "namespace", "名稱空間": "namespace"}
@@ -72,25 +73,32 @@ def _with_context(cmd, cluster):
 
 def _solution(result, cluster=None):
     out = [f"# 以下指令請在叢集 {cluster} 執行"] if cluster and "kubectl" in str(result.get("solution")) else []
-    for i, x in enumerate(_list(result.get("solution")), 1):
+    i = 0
+    for x in _list(result.get("solution")):
         x = x if isinstance(x, dict) else {"step": str(x)}
+        if x.get("heading"):   # 程式加的小標題，用來分開「主要做法／備選」這類段落
+            out.append(f"\n■ {x.get('step', '')}")
+            continue
+        i += 1
         out.append(f"{i}. {x.get('step', '')}")
         cmd = str(x.get("command") or "").strip()
         if cmd:
             if x.get("check"):
                 out.append(f"# 注意：這個指令沒有通過自動檢查（{x['check'][:150]}）")
-            if DESTROYS_DATA.search(cmd):
+            if x.get("safe"):   # 程式產生、只讀取叢集的指令（例如把物件匯出成備份檔）
+                pass
+            elif DESTROYS_DATA.search(cmd):
                 out.append("# 會永久刪除資料，執行前請確認有備份或其他完好的副本")
             elif not is_read_only(cmd):
                 out.append("# 會變更環境，執行前請確認")
             out.append(_with_context(cmd, cluster) + "\n")   # 不縮排，多行指令才能直接複製執行
-    return "\n".join(out).rstrip()
+    return "\n".join(out).strip()
 
 
 def render(title, context, result, sections, cluster=None):
     """回傳 (純文字, HTML)。result 為 None 代表 AI 分析失敗，改附上查到的原始資料。"""
     if result:
-        blocks = [(t, tz.local(x)) for t, x in sections if t in (PLACE, NOTE)]   # AI 寫的欄位在 analyze 已經換算過
+        blocks = [(t, tz.local(x)) for t, x in sections if t in (PLACE, NOTE, LEFTOVER)]   # AI 寫的欄位在 analyze 已經換算過
         blocks += [("問題", str(result.get("summary", ""))),
                   (f"原因（AI 信心：{result.get('confidence', '未提供')}）", str(result.get("root_cause", ""))),
                   ("解決方法", _solution(result, cluster)),

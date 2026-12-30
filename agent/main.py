@@ -14,6 +14,7 @@ import cluster
 import collect
 import k8s
 import notify
+import orphan
 import settings
 import tz
 from incidents import Incidents, names, scope, where
@@ -134,12 +135,15 @@ def drop_gone(alerts):
     return out
 
 
-def report(fallback_title, level, context, task, sections, still_needed=None):
-    """分析並寄信，回傳 (是否處理完成, 結論)。LLM 失敗時仍寄出查到的原始資料。"""
+def report(fallback_title, level, context, task, sections, still_needed=None, leftover=None, alerts=()):
+    """分析並寄信，回傳 (是否處理完成, 結論)。LLM 失敗時仍寄出查到的原始資料。
+
+    leftover：orphan.inspect 的結果。不論它有沒有內容，AI 自己寫的「刪除告警規則」都會被拿掉；確定是殘留規則時由程式加上步驟。"""
     result, steps, start = None, [], time.monotonic()
     analyzing.set()
     try:
-        result, steps = analyze.analyze(task, sections, knowledge())
+        result, steps = analyze.analyze(task, sections, knowledge(), orphan.removal_errors)
+        result = orphan.finish(result, leftover, alerts)
         stats["analysis_ok"] += 1
     except Exception as e:
         stats["analysis_failed"] += 1
@@ -148,6 +152,9 @@ def report(fallback_title, level, context, task, sections, still_needed=None):
         analyzing.clear()
     title = notify.label_names(str((result or {}).get("title") or fallback_title), sections)
     log.info("分析完成 title=%r ok=%s steps=%d sec=%.1f", mask(title), bool(result), len(steps), time.monotonic() - start)
+    if not result and leftover and leftover["steps"]:   # AI 失敗時，程式查到的做法仍然要寄出去
+        sections = sections + [("系統建議的做法（確定不再使用這個服務才執行）", "\n".join(
+            x["step"] + ("\n" + x["command"] if x.get("command") else "") for x in leftover["steps"]))]
     if result:
         log.info("分析結論 %s", mask(json.dumps({"result": result, "steps": steps}, ensure_ascii=False)))
         if result.get("needs_action") is False and level != "嚴重":
@@ -241,8 +248,26 @@ def data_note(sections, skipped=()):
     return [(notify.NOTE, "AI 沒有看完所有資料，結論可能有遺漏：\n" + "\n".join(out[:12]))] if out else []
 
 
+def leftover_rules(alerts, queries):
+    """告警是不是服務移除後留下的規則造成的（見 orphan.py）。查詢失敗只是少了這段資料，不影響原本的分析。"""
+    try:
+        found = orphan.inspect(alerts, queries)
+    except Exception as e:
+        log.warning("殘留規則檢查失敗: %s", e)
+        return None
+    if found["sections"]:
+        log.info("殘留規則檢查 alerts=%s mode=%s removable=%s", ",".join(sorted({a["labels"].get("alertname", "") for a in alerts})),
+                 found["mode"] or "-", ",".join(sorted(found["alerts"])) or "-")
+    return found
+
+
 def prepare(alerts):
     """收集資料，回傳 (告警說明, 給 LLM 的任務, 基本資料)。"""
+    return _prepare(alerts)[:3]
+
+
+def _prepare(alerts):
+    """prepare 加上殘留規則的檢查結果。"""
     queries, sections = collect.load_queries(), place_sections([a["labels"] for a in alerts])
     picked, data = samples(alerts), []
     for a in picked:
@@ -251,17 +276,18 @@ def prepare(alerts):
         data += [(f"{tag} {t}".strip(), x) for t, x in part]
         log.info("收集資料 alert=%s kind=%s target=%s sections=%d", a["labels"].get("alertname"), kind, tag, len(part))
     done = {_tag(a["labels"]) for a in picked}
-    sections += data_note(data, [t for t in (_tag(a["labels"]) for a in alerts) if t not in done]) + data
-    for name in list(dict.fromkeys(a["labels"].get("alertname") for a in alerts))[:4]:
+    leftover = leftover_rules(alerts, queries)
+    sections += (leftover["sections"] if leftover else []) + data_note(data, [t for t in (_tag(a["labels"]) for a in alerts) if t not in done]) + data
+    for labels in list({a["labels"].get("alertname"): a["labels"] for a in reversed(alerts)}.values())[::-1][:4]:
         try:
-            text = collect.rule_section(name)
+            text = collect.rule_section(labels)
         except Exception:   # 查不到規則不影響分析
             text = ""
         if text:
-            sections.append((f"告警規則 {name}", text))
+            sections.append((f"告警規則 {labels.get('alertname')}", text))
     context = describe(alerts)
     task = (f"現在{tz.label()}：{tz.now_text()}\n{cluster_hint()}請分析以下告警：\n{context}")
-    return context, task, sections
+    return context, task, sections, leftover
 
 
 def handle(alerts):
@@ -278,13 +304,16 @@ def _handle(alerts):
     alerts = drop_gone(alerts)
     if not alerts:
         return
-    context, task, sections = prepare(alerts)
+    context, task, sections, leftover = _prepare(alerts)
     level = "嚴重" if any(a["labels"].get("severity") == "critical" for a in alerts) else "警告"
     first = alerts[0]["labels"]
     done, result = report(f"{first.get('alertname')} {where(first)}".strip(), level, context, task, sections,
-                          lambda: bool(drop_gone(alerts)))
+                          lambda: bool(drop_gone(alerts)), leftover, alerts)
     if done:
         known.record([a["labels"] for a in alerts], related(result))
+        if leftover and leftover["mode"]:   # 同一份殘留規則的其他告警已經寫在這封信裡，不再各寄一封
+            for labels in leftover["covered"]:
+                known.record([{"cluster": cluster.current() or "", **labels}])
 
 
 def alerting_now():

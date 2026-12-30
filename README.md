@@ -14,6 +14,7 @@ VMAlert ─▶ Alertmanager ─▶ ai-agent ◀── hourly patrol
 - **Multi-cluster**: the agent reads everything from VictoriaMetrics and VictoriaLogs. A small collector in each cluster sends Kubernetes objects and Events there, so the agent needs no credentials for other clusters.
 - **Read-only**: the collector's RBAC grants only `get` and `list`, without access to Secrets or ConfigMaps. Nothing ever changes the cluster.
 - **One email per problem**: alerts with the same root cause are merged. Non-critical alerts that need no action, and alerts for Pods that have already been deleted, are only logged.
+- **Leftover alert rules**: when a service was removed on purpose but its alert rule stayed behind, the email names the `VMRule` and gives the commands to back it up and delete it. A service that is only broken, scaled to 0 or being upgraded never gets that advice. See [Leftover alert rules](docs/deploy/leftover-alert-rules.md) (Traditional Chinese).
 - **Checked commands**: suggested `kubectl patch` commands are validated against the cluster's OpenAPI schema before the email is sent.
 - **Masked data**: the collector removes the values of environment variables before they leave the cluster. Passwords, tokens, private keys and email addresses are masked before anything is sent to the LLM or by email. Masking is pattern-based and cannot catch every format.
 - **Fails safely**: if the LLM is down, alert emails contain the collected data instead. If the agent itself is down, Alertmanager emails you directly.
@@ -408,6 +409,8 @@ kubectl apply -k .
 kubectl apply -f alerting/
 ```
 
+From v0.1.18 or older: the email now says which `VMRule` an alert comes from, and recognises [alert rules left behind by a removed service](docs/deploy/leftover-alert-rules.md). This needs the new image for the agent and for the collector in the central cluster, the new `config/queries.toml`, and one new read-only permission for the collector in `collector/alert-rules-rbac.yaml` (`get` and `list` on `vmrules`, `vmservicescrapes` and `vmpodscrapes`). `kubectl apply -k .` updates all of them. If you created the collector from the deployment guide, also run `kubectl apply -f collector/alert-rules-rbac.yaml`; if you built the ConfigMap `ai-agent-config` by hand, build it again from the new `queries.toml`. Without the permission everything works as before and the email says that the source of the rule is unknown. Collectors in other clusters need no upgrade. Who removed a service is read from the kube-apiserver audit log when it is stored in VictoriaLogs.
+
 From v0.1.17 or older: every time in an email is now Taiwan time (`2026-12-29 11:58:36`) instead of UTC, and the last line of the email says so. Only the agent image changes: no setting, ConfigMap or rule needs an update, and collectors can stay on the old version. Set `TIMEZONE` only if you want another zone. Details are in [Times in the emails](docs/deploy/mail-time.md).
 
 Correction to the v0.1.17 release notes: after the agent restarts, alerts that were already reported and are still firing are **not** emailed again right away. Alertmanager has already delivered them and resends them only after `repeat_interval`, 24 hours by default, and the patrol skips anything that is alerting. Expect the next email for such a problem at the next resend.
@@ -454,6 +457,7 @@ Then restore your previous alerting from the backup made in step 8, if you had a
 - While the agent is down, only the `AIAgentDown` email is sent. Alertmanager resends alerts that are still firing after it recovers.
 - The platform's own alerts (`AIAgent*`) use the same SMTP account as the agent. If that account stops working, no email arrives at all. See [Self-monitoring](#self-monitoring).
 - `AIAgentLLMDown` checks the LLM with a tiny request. A failure that only happens with a real, large analysis is reported by `AIAgentAnalysisFailing`, after the second failure.
+- Leftover alert rules are recognised conservatively: only rules loaded from a `VMRule`, only when every part of the service is gone for 5 minutes, and "removed on purpose" only with a matching entry in the kube-apiserver audit log. Otherwise the email lists both options or does not suggest removing the rule at all. Nothing is ever deleted automatically.
 - Kubernetes state is up to one minute old. ConfigMap contents are never collected, so the AI can only name the ConfigMap to check.
 - Commands are validated against the API schema of the central cluster, which can differ slightly from another Kubernetes version.
 - The kernel log is collected from the moment `kernel-log` starts, plus the 10 minutes before. Debug messages are skipped. A Node whose kernel logs a lot, for example with firewall logging, adds that volume to VictoriaLogs.
@@ -467,14 +471,14 @@ Then restore your previous alerting from the backup made in step 8, if you had a
 | `agent/` | The agent and the connection check, using only the Python standard library. All of it is in the image |
 | `config/` | Queries, environment notes, repair runbook and settings |
 | `deploy/` | Agent Deployment, Service and NetworkPolicy |
-| `collector/` | Kubernetes state collector and its RBAC |
+| `collector/` | Kubernetes state collector and its RBAC; `alert-rules-rbac.yaml` is the optional read access to alert rules and scrape configs |
 | `remote-cluster/` | Installs only the collector in another cluster |
 | `alerting/` | Alert rules and routing |
 | `scripts/` | Query validation |
 | `tests/` | Unit tests, faulty workloads and end-to-end scenarios |
 | `platform/` | kube-state-metrics and the recording rules for the dashboards, applied by the deployment guide |
 | `perses/dashboards/` | Perses dashboards: 2 log dashboards and 21 [community dashboards](perses/dashboards/README.md) (Apache-2.0) |
-| `docs/deploy/` | Deployment guide for the whole platform (Traditional Chinese), how times in the emails are converted, and the architecture diagram |
+| `docs/deploy/` | Deployment guide for the whole platform (Traditional Chinese), how times in the emails are converted, how leftover alert rules are recognised, and the architecture diagram |
 
 ```bash
 python3 -m unittest discover -s tests

@@ -333,6 +333,7 @@ def load_agent():
         d = json.loads(p.stdout)
         return [d] if name else d.get("items", [])
     clients.k8s_get, clients.k8s_state, clients.alert_rule = k8s_get, k8s_state, lambda name: None
+    clients.alert_rules = lambda: []
     clients.query_metrics = lambda q: []
     main.cluster._cache.update(at=float("inf"), names={"logcases"})
     mails = []

@@ -46,6 +46,9 @@ SYSTEM = """你是資深 Kubernetes 維運工程師，負責分析告警的根�
 - solution 只寫一套你最推薦的做法，照順序全部執行就能修好。不要把「或者」「如果不要這樣」的替代方案列成步驟。
 - 指令不要加 --context，系統會依叢集自動處理。不要建議到其他叢集操作。
 - 不要用 kubectl edit，它無法直接複製執行。改用 patch、set 或 apply；看不到原本內容（例如 ConfigMap）時才可以用 edit。
+- 告警規則來自哪個資源（哪個 namespace 的哪個 VMRule），只能照「告警規則」那一段的「來源」寫。那裡寫查不到，就說查不到，不可以自己猜資源名稱。
+- 資料裡有「殘留的告警規則」或「告警規則與服務現況」時，那是系統直接查到的事實（規則來自哪裡、它看的服務還在不在、誰在什麼時候刪的），以它為準，並照它的結論寫。
+- 不要自己寫刪除、停用告警規則或抓取設定的指令（VMRule、PrometheusRule、VMServiceScrape、VMPodScrape、ServiceMonitor、PodMonitor）。服務故障、被縮到 0、節點失聯、抓不到指標、正在部署或升級，都是要把服務修好，不是把告警刪掉。確定是服務移除後留下的規則時，系統會自己把備份和刪除的步驟加進信裡。
 - title 要寫出原因，不要只寫現象。不好：「app 一直 CrashLoopBackOff」；好：「app 連不到 DB：密碼錯誤」。
 - needs_action：值班工程師需要做任何處理就填 true。只有確定是正常現象、已自行恢復，或與平常水準相同時才填 false；不確定時填 true。
 
@@ -180,8 +183,10 @@ def _guess_errors(result):
     return out
 
 
-def analyze(task, sections, knowledge=""):
-    """回傳 (結論 dict, 追查紀錄 list)。LLM 連線失敗時會拋出 QueryError。"""
+def analyze(task, sections, knowledge="", extra_check=None):
+    """回傳 (結論 dict, 追查紀錄 list)。LLM 連線失敗時會拋出 QueryError。
+
+    extra_check(結論) 回傳 [(指令, 錯誤)]，和指令檢查一樣會退回給 LLM 修正一次。"""
     body = task + "\n\n" + "\n\n".join(f"### {t}\n{x}" for t, x in sections)
     body = mask(tz.local(body))
     if len(body) > BODY_LIMIT:
@@ -202,7 +207,7 @@ def analyze(task, sections, knowledge=""):
         if not calls or not more:
             result = parse_json(msg.get("content"))
             if result:
-                errors = check.check_solution(result) + _guess_errors(result)
+                errors = check.check_solution(result) + _guess_errors(result) + (extra_check(result) if extra_check else [])
                 if not errors or fixed_once or deadline - time.monotonic() < 40:
                     return tz.localize(result, "\n".join(seen)), steps
                 fixed_once = True   # 指令有錯，退回給 LLM 修正一次

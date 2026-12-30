@@ -1,0 +1,25 @@
+# 讓 k8s-state-collector 讀取 VictoriaMetrics operator 的告警規則與抓取設定（唯讀，只有 get 與 list）。
+# 用途：告警信要能指出告警來自哪個 VMRule；服務被移除、規則卻還留著時，指出要清掉哪些 VMRule、VMServiceScrape、VMPodScrape。
+# 新版 Operator 把所有 VMRule 合併成一個規則檔，vmalert 的 API 看不出規則來自哪個資源，所以需要讀 VMRule 本身。
+# 沒有套用這個檔案也能運作：collector 會略過這三種資源，信裡會寫明查不到規則來源，也不會建議刪除任何規則。
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: k8s-state-collector-alert-rules
+rules:
+  - apiGroups: ["operator.victoriametrics.com"]
+    resources: ["vmrules", "vmservicescrapes", "vmpodscrapes"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: k8s-state-collector-alert-rules
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: k8s-state-collector-alert-rules
+subjects:
+  - kind: ServiceAccount
+    name: k8s-state-collector
+    namespace: monitoring

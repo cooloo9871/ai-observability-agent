@@ -16,7 +16,12 @@ KINDS = {
     "networkpolicy": ("/apis/networking.k8s.io/v1", "networkpolicies"),
     "ingress": ("/apis/networking.k8s.io/v1", "ingresses"),
     "storageclass": ("/apis/storage.k8s.io/v1", "storageclasses"),
+    # VictoriaMetrics operator 的告警規則與抓取設定：用來查告警來自哪一份規則、服務移除後還留著哪些設定
+    "vmrule": ("/apis/operator.victoriametrics.com/v1beta1", "vmrules"),
+    "vmservicescrape": ("/apis/operator.victoriametrics.com/v1beta1", "vmservicescrapes"),
+    "vmpodscrape": ("/apis/operator.victoriametrics.com/v1beta1", "vmpodscrapes"),
 }
+OPTIONAL = {"vmrule", "vmservicescrape", "vmpodscrape"}   # 叢集沒裝 operator 或 collector 還沒有這個權限時，略過不算失敗
 CLUSTER_SCOPED = {"node", "persistentvolume", "namespace", "storageclass"}
 
 

@@ -57,6 +57,7 @@ class Collector:
     def __init__(self, name, full_seconds=1800):
         self.name, self.full_seconds = name, full_seconds
         self.sent, self.full_at = {}, {}      # kind -> {(namespace, name): 指紋}、kind -> 上次完整送出的時間
+        self.skipped = {}                     # 讀不到的選用物件 -> 原因，只在原因改變時寫一次 log
 
     def _record(self, now, kind, ns, name, body, **extra):
         return {"_time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), "_msg": body, "cluster": self.name,
@@ -90,9 +91,20 @@ class Collector:
                 rows, new, full = self._kind(kind, now)
                 self._push(rows)
             except clients.QueryError as e:
+                why = next((x for x in ("HTTP 403", "HTTP 404") if x in str(e)), "") if kind in k8s.OPTIONAL else ""
+                if why:   # 沒有權限或叢集沒有這種資源：不列入 sync，agent 會知道這種物件沒有資料
+                    if self.skipped.get(kind) != why:
+                        log.warning("略過 %s（%s）：%s", kind, why, "collector 的 ClusterRole 還沒有這個權限，套用 collector/alert-rules-rbac.yaml 就會開始收集"
+                                    if why == "HTTP 403" else "這個叢集沒有這種資源")
+                    self.skipped[kind] = why
+                    self.sent.pop(kind, None)
+                    self.full_at.pop(kind, None)
+                    continue
                 failed.append(kind)
                 log.error("收集失敗 %s: %s", kind, e)
                 continue
+            if self.skipped.pop(kind, None):
+                log.info("開始收集 %s", kind)
             self.sent[kind] = new
             if full:
                 self.full_at[kind] = now
