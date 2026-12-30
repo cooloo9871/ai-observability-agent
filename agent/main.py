@@ -307,7 +307,7 @@ def covered(labels, alerts):
 
 
 def patrol():
-    """每個叢集分開巡檢，一個叢集最多一封信。回傳發現的異常數。"""
+    """每個叢集分開巡檢。回傳發現的異常數。"""
     stats["patrols"] += 1
     total = 0
     for name in sorted(cluster.known(10)) or [""]:   # 用最新的清單：剛改名的叢集不會用舊名稱再巡檢一次
