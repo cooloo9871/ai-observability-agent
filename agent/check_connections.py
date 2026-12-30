@@ -25,6 +25,8 @@ def logs():
 
 def kubernetes():
     sync, names = clients.k8s_sync(), cluster.known()
+    wrong = [f"{who} uses CLUSTER_NAME={name}, but the VMAgent of the same cluster uses externalLabels.cluster={metrics}" for who, name, metrics in cluster.mismatches()]
+    assert not wrong, "cluster name mismatch: " + "; ".join(wrong) + "; make them the same"
     old = [c for c in names if time.time() - sync.get(c, (0, {}))[0] > clients.STATE_MAX_AGE]
     assert not old, f"no recent state from {', '.join(sorted(old))}; check the k8s-state-collector in that cluster, and that CLUSTER_NAME matches the cluster label of its metrics"
     return "receiving state from " + ", ".join(sorted(names))

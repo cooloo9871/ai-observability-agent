@@ -623,7 +623,7 @@ class FakeLogs:
         latest = {}
         for r in self.rows:
             if r["_time"] >= since and all(r.get(k) == v for k, v in want.items()):
-                key = (r["cluster"],) if want.get("kind") == "sync" else (r["namespace"], r["name"])
+                key = (r["cluster"],) if "partition by (cluster)" in logsql else (r["namespace"], r["name"])
                 if key not in latest or r["_time"] >= latest[key]["_time"]:
                     latest[key] = r
         return list(latest.values())
@@ -758,7 +758,175 @@ class MultiClusterTest(unittest.TestCase):
     def test_every_rule_keeps_the_cluster(self):
         with open(os.path.join(ROOT, "alerting", "vmrule-generic.yaml")) as f:
             lines = f.read().splitlines()
-        self.assertEqual([x for x in lines if re.search(r"\b(by|on) ?\((?!cluster)", x)], [])
+        self.assertEqual([x for x in lines if re.search(r"\b(by|on) ?\((?!cluster|uid\))", x)], [])   # 只有跨名稱比對 Pod UID 來認出改名時例外
+
+
+class RenameTest(unittest.TestCase):
+    """叢集改名：用 kube-system namespace 的 UID 認出是同一個叢集，舊名稱不再當成失聯；真的失聯照常告警。"""
+    def setUp(self):
+        self.logs, self.uid, self.metrics, self.own, self.now = FakeLogs(), "uid-1", {}, {"lab"}, time.time()
+        for p in (mock.patch.object(clients, "push_state", side_effect=self.logs.push),
+                  mock.patch.object(clients, "_state_query", side_effect=self.logs.query),
+                  mock.patch.object(clients, "k8s_get", side_effect=self.get),
+                  mock.patch.object(clients, "query_metrics", side_effect=self.query),
+                  mock.patch.dict(clients._sync_cache, {"at": None, "data": {}, "all": {}, "ids": {}, "renamed": {}}),
+                  mock.patch.dict(cluster._cache, {"at": None, "names": set(), "metrics": {}, "own": set()})):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def get(self, path, params=None):
+        made = {"uid-1": "2026-01-01T00:00:00Z", "uid-2": "2026-02-02T00:00:00Z"}[self.uid]
+        items = [{"metadata": {"name": "kube-system", "uid": self.uid, "creationTimestamp": made}}] if path.endswith("/namespaces") else []
+        return {"items": items, "metadata": {}}
+
+    def query(self, promql):
+        """self.metrics：{有 metrics 的叢集名稱: kube-system 的建立時間}。"""
+        if "kube_namespace_created" in promql:
+            return [({"cluster": c}, t) for c, t in self.metrics.items() if t]
+        return [({"cluster": c}, 1) for c in (self.own if "ai-agent" in promql else self.metrics)]
+
+    def report(self, name, minutes_ago, uid="uid-1"):
+        """叢集用 name 這個名稱回報一次。用的是真正的 collector，所以舊版 collector 送的資料也一樣認得出來。"""
+        self.uid = uid
+        collector.Collector(name).cycle(self.now - minutes_ago * 60)
+
+    def state(self):
+        clients._sync_cache["at"] = cluster._cache["at"] = None
+        return sorted(clients.k8s_sync())
+
+    def test_old_name_is_not_a_lost_cluster_after_a_rename(self):
+        self.report("old", 20)
+        self.report("new", 1)
+        self.metrics = {"new": 1767225600}
+        with self.assertLogs("agent", "INFO") as logs:
+            self.assertEqual(self.state(), ["new"])
+        self.assertIn("叢集 old 已改名為 new", logs.output[0])
+        self.assertEqual([x.split("{")[1].split("}")[0] for x in main.state_age()], ['target_cluster="new"'])   # K8sStateStale 看不到舊名稱
+        self.assertEqual(cluster.known(), {"new", "lab"})            # 不巡檢舊名稱，沒有 cluster 標籤的告警也不會因此分不出叢集
+        self.assertEqual(cluster.mismatches(), [])
+
+    def test_old_name_is_dropped_at_once_when_the_new_name_has_state_and_metrics(self):
+        self.report("old", 1)
+        self.report("new", 0)                                        # 新名稱剛回報第一次
+        self.metrics = {"old": 1767225600, "new": 1767225600}        # 舊名稱的 metrics 還在查詢的回溯範圍內
+        self.state()
+        self.assertEqual(cluster.known(), {"new", "lab"})            # 不會用舊名稱巡檢
+        with mock.patch.object(main.settings, "CLUSTER_NAME", "new"):
+            self.assertEqual(cluster.of({"alertname": "LogErrorSpike"}), "new")   # 沒有 cluster 標籤的告警仍然知道是哪個叢集
+        self.metrics = {"old": 1767225600}                           # 只改了 collector：metrics 還用舊名稱，要繼續巡檢它
+        self.state()
+        self.assertEqual(cluster.known(), {"old", "new", "lab"})
+
+    def test_really_lost_cluster_still_alerts(self):
+        self.report("lost", 20)
+        self.report("other", 1, "uid-2")                             # 別的叢集還在，UID 不同
+        self.assertEqual(self.state(), ["lost", "other"])
+        ages = dict(re.findall(r'target_cluster="(\w+)"} (\d+)', "\n".join(main.state_age())))
+        self.assertGreater(int(ages["lost"]), 600)
+
+    def test_renamed_cluster_that_is_lost_later_alerts_under_the_new_name_only(self):
+        self.report("old", 300)
+        self.report("new", 30)
+        self.assertEqual(self.state(), ["new"])
+        self.assertGreater(int(main.state_age()[0].split()[-1]), 600)
+
+    def test_old_name_stays_until_the_new_name_has_reported(self):
+        self.report("old", 5)
+        self.assertEqual(self.state(), ["old"])                      # 新名稱還沒出現
+        self.report("new", 4)
+        self.assertEqual(self.state(), ["new", "old"])               # 相差不到 3 分鐘：可能是兩個 collector 同時在跑，先不判斷
+        self.report("new", 1)
+        self.assertEqual(self.state(), ["new"])
+
+    def test_two_renames_and_renaming_back(self):
+        self.report("a", 60)
+        self.report("b", 40)
+        self.report("c", 20)
+        self.assertEqual(self.state(), ["c"])
+        self.assertEqual(clients._sync_cache["renamed"], {"a": "c", "b": "c"})
+        self.report("a", 1)                                          # 改回最早的名稱
+        self.assertEqual(self.state(), ["a"])
+
+    def test_rebuilt_cluster_with_the_same_name_is_unchanged(self):
+        self.report("a", 60)
+        self.report("a", 1, "uid-2")
+        self.assertEqual(self.state(), ["a"])
+        self.assertEqual(clients.k8s_ids()["a"][0], "uid-2")
+
+    def test_failed_identity_lookup_never_hides_a_cluster(self):
+        self.report("old", 20)
+        self.report("new", 1)
+        real = self.logs.query
+
+        def query(logsql, start):
+            if 'kind:="namespace"' in logsql:
+                raise clients.QueryError("HTTP 500: x")
+            return real(logsql, start)
+        with mock.patch.object(clients, "_state_query", side_effect=query), self.assertLogs("agent", "WARNING"):
+            self.assertEqual(self.state(), ["new", "old"])           # 認不出來就照舊：舊名稱會告警，不會漏掉真的失聯
+
+    def test_state_without_identity_is_never_treated_as_renamed(self):
+        for name, ago in (("old", 20), ("new", 1)):                  # 沒有 kube-system 物件（例如 namespace 收集失敗）
+            clients.push_state([collector.Collector(name)._record(self.now - ago * 60, "sync", "", "", "{}")])
+        self.assertEqual(self.state(), ["new", "old"])
+
+    def test_incident_mailed_under_the_old_name_is_not_mailed_again(self):
+        lb = {"alertname": "PodCrashLooping", "namespace": "shop", "pod": "api-0", "severity": "critical"}
+        i = main.Incidents(3600)
+        i.record([{**lb, "cluster": "old"}])
+        self.report("old", 20)
+        self.report("other", 1, "uid-2")
+        self.state()
+        self.assertFalse(i.known({**lb, "cluster": "new"}))
+        self.assertFalse(i.known({**lb, "cluster": "other"}))
+        self.report("new", 1)
+        self.state()
+        self.assertTrue(i.known({**lb, "cluster": "new"}))           # 同一個叢集的新名稱
+        self.assertFalse(i.known({**lb, "cluster": "other"}))        # 別的叢集仍然是另一件事
+
+    def test_incident_is_matched_before_the_collector_is_renamed(self):
+        lb = {"alertname": "PodCrashLooping", "namespace": "shop", "pod": "api-0", "severity": "critical"}
+        i = main.Incidents(3600)
+        i.record([{**lb, "cluster": "old"}])
+        self.report("old", 1)                                        # 只改了 vmagent：metrics 已經是新名稱
+        self.metrics = {"new": 1767225600, "other": 1769990400}
+        self.state()
+        self.assertTrue(i.known({**lb, "cluster": "new"}))
+        self.assertFalse(i.known({**lb, "cluster": "other"}))
+
+    def test_partial_rename_is_reported_as_a_name_mismatch(self):
+        self.report("old", 1)
+        self.metrics, self.own = {"new": 1767225600}, {"new"}        # 只改了 vmagent
+        self.state()
+        self.assertEqual(cluster.mismatches(), [("k8s-state-collector", "old", "new"), ("ai-agent", "lab", "new")])
+        with cluster.use("new"), self.assertRaisesRegex(clients.QueryError, "用另一個名稱 old 送來的"):
+            clients.k8s_state("pod")
+        self.report("new", 0)                                        # 只改了 collector：metrics 還是舊名稱
+        self.metrics, self.own = {"old": 1767225600}, {"old"}
+        self.report("new", -4)
+        with mock.patch.object(time, "time", return_value=self.now + 240):
+            self.assertEqual(self.state(), ["new"])
+            self.assertEqual(cluster.mismatches(), [("k8s-state-collector", "new", "old"), ("ai-agent", "lab", "old")])
+
+    def test_no_mismatch_when_names_agree_or_clusters_differ(self):
+        self.report("lab", 1)
+        self.report("b", 1, "uid-2")
+        self.metrics = {"lab": 1767225600, "b": 1769990400}
+        self.state()
+        self.assertEqual(cluster.mismatches(), [])
+        self.metrics = {"lab": 1767225600, "c": 1769990400}          # b 沒有 metrics、c 沒有 collector，但 kube-system 的建立時間相同才算同一個
+        self.report("b", 1, "uid-1")
+        self.metrics = {"lab": 1767225600, "c": 1769990400}
+        self.state()
+        self.assertEqual(cluster.mismatches(), [])
+        self.metrics = {"lab": 1767225600, "nostate": None}          # 只有 metrics、沒有裝 collector 的叢集
+        self.state()
+        self.assertEqual(cluster.mismatches(), [])
+
+    def test_mismatch_metric_and_connection_check(self):
+        with mock.patch.object(main, "mismatch", [("ai-agent", "lab", "new")]):
+            self.assertEqual(main.mismatch_metrics(), ['ai_agent_cluster_name_mismatch{component="ai-agent", name="lab", metrics_name="new"} 1'])
+        self.assertEqual(main.mismatch_metrics(), [])
 
 
 class KernelLog(unittest.TestCase):

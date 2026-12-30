@@ -55,6 +55,7 @@ SKIP_LOG_SECONDS = 3600
 SKIP_LOG_NAMES = ("pod", "deployment", "statefulset", "daemonset", "job_name", "persistentvolumeclaim", "service",
                   "horizontalpodautoscaler", "container", "node", "instance")
 skip_logged, skip_lock = {}, threading.Lock()   # 略過的告警上次寫 log 的時間
+mismatch = []   # 最近一次比對出來、名稱不一致的設定
 
 
 def excluded(labels):
@@ -289,7 +290,7 @@ def patrol():
     """每個叢集分開巡檢，一個叢集最多一封信。回傳發現的異常數。"""
     stats["patrols"] += 1
     total = 0
-    for name in sorted(cluster.known()) or [""]:
+    for name in sorted(cluster.known(10)) or [""]:   # 用最新的清單：剛改名的叢集不會用舊名稱再巡檢一次
         with cluster.use(name):
             total += _patrol(name)
     return total
@@ -405,6 +406,25 @@ def state_age():
         return []
 
 
+def watch_names():
+    """每分鐘比對各叢集的名稱，結果供 AIAgentClusterNameConflict 告警使用。獨立的執行緒，查詢再慢也不會卡住 /metrics。"""
+    while True:
+        try:
+            wrong = cluster.mismatches()
+            if wrong and wrong != mismatch:
+                log.warning("叢集名稱不一致 %s", " ".join(f"{who}={name}，metrics={metrics}" for who, name, metrics in wrong))
+            elif mismatch and not wrong:
+                log.info("叢集名稱已經一致")
+            mismatch[:] = wrong
+        except Exception:
+            log.exception("比對叢集名稱失敗")
+        time.sleep(60)
+
+
+def mismatch_metrics():
+    return [f'ai_agent_cluster_name_mismatch{{component="{who}", name="{name}", metrics_name="{metrics}"}} 1' for who, name, metrics in mismatch]
+
+
 class Handler(BaseHTTPRequestHandler):
     def _reply(self, code, body, ctype="application/json"):
         data = body.encode()
@@ -418,7 +438,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/healthz":
             self._reply(200, '{"status":"ok"}')
         elif self.path == "/metrics":
-            lines = [f"ai_agent_{k}_total {v}" for k, v in stats.items()] + [f"ai_agent_queue_length {len(batches)}"] + llm_metrics() + state_age()
+            lines = [f"ai_agent_{k}_total {v}" for k, v in stats.items()] + [f"ai_agent_queue_length {len(batches)}"] + llm_metrics() + state_age() + mismatch_metrics()
             self._reply(200, "\n".join(lines) + "\n", "text/plain")
         else:
             self._reply(404, '{"error":"not found"}')
@@ -452,6 +472,7 @@ def main():
         log.warning("SMTP_TLS_SKIP_VERIFY=true，寄信時不驗證 SMTP server 的憑證")
     collect.load_queries()
     threading.Thread(target=worker, daemon=True).start()
+    threading.Thread(target=watch_names, daemon=True).start()
     if settings.LLM_CHECK_INTERVAL > 0:
         threading.Thread(target=llm_watch, daemon=True).start()
     log.info("AI agent 啟動 cluster=%s model=%s patrol=%ss", settings.CLUSTER_NAME, settings.LLM_MODEL, settings.PATROL_INTERVAL)
