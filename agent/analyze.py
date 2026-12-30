@@ -11,6 +11,7 @@ import cluster
 import k8s
 import notify
 import settings
+import tz
 from collect import fmt_logs, fmt_metrics
 from mask import mask
 
@@ -58,6 +59,18 @@ VictoriaLogs 查詢語法（LogsQL）：
 - 結果中「※」開頭的行代表還有 log 沒列出來，需要時縮小條件或時間再查
 - 統計：... | stats by (kubernetes.pod_name) count() n | sort by (n desc)
 VictoriaMetrics 使用 PromQL，常用指標：kube_*（K8s 物件狀態）、container_*（容器資源）、node_*（節點）、up。"""
+
+# 時間都由程式換算好才給 LLM，它只要照抄；寫回來的 UTC 和沒帶時區的查詢參數另外由 tz 處理，這幾條只是降低出錯的機會
+TIME_RULES = """
+時間：
+- 資料裡的時間都已經由系統換算成{zone}，格式像 2026-12-29 11:58:36。你寫的每個時間都照抄資料裡的寫法，不要自己換算成 UTC，也不要加 Z 或 UTC。
+- 例外：log 內文裡程式自己印的時間如果沒有標時區，不一定是{zone}。要講某一行 log 的時間，用那一行最前面的時間。
+- 指令或查詢語法需要絕對時間時，在後面加上時區，例如 --since-time=2026-12-29T11:58:36{offset} 或 _time:[2026-12-29T11:50:00{offset}, 2026-12-29T12:00:00{offset}]。"""
+
+
+def system_prompt(knowledge=""):
+    return (SYSTEM + TIME_RULES.format(zone=tz.label(), offset=tz.offset())
+            + (f"\n\n這個環境的補充說明：\n{knowledge}" if knowledge.strip() else ""))
 
 TOOLS = [
     {"type": "function", "function": {
@@ -170,11 +183,11 @@ def _guess_errors(result):
 def analyze(task, sections, knowledge=""):
     """回傳 (結論 dict, 追查紀錄 list)。LLM 連線失敗時會拋出 QueryError。"""
     body = task + "\n\n" + "\n\n".join(f"### {t}\n{x}" for t, x in sections)
-    system = SYSTEM + (f"\n\n這個環境的補充說明：\n{knowledge}" if knowledge.strip() else "")
-    body = mask(body)
+    body = mask(tz.local(body))
     if len(body) > BODY_LIMIT:
         body = body[:BODY_LIMIT] + "\n※ 資料太長，後面的內容被截掉了，需要時用工具查詢"
-    messages = [{"role": "system", "content": system}, {"role": "user", "content": body}]
+    messages = [{"role": "system", "content": system_prompt(knowledge)}, {"role": "user", "content": body}]
+    seen = [body]   # LLM 看過的所有資料，用來認出它把本地時間誤標成 UTC
     steps, deadline = [], time.monotonic() + settings.ANALYSIS_BUDGET
     fixed_once, effort = False, None
     for n in range(settings.MAX_TOOL_ROUNDS + 3):
@@ -191,7 +204,7 @@ def analyze(task, sections, knowledge=""):
             if result:
                 errors = check.check_solution(result) + _guess_errors(result)
                 if not errors or fixed_once or deadline - time.monotonic() < 40:
-                    return result, steps
+                    return tz.localize(result, "\n".join(seen)), steps
                 fixed_once = True   # 指令有錯，退回給 LLM 修正一次
                 steps.append("指令檢查未通過，已退回修正：" + "；".join(e for _, e in errors))
                 messages.append({"role": "assistant", "content": msg.get("content")})
@@ -214,10 +227,13 @@ def analyze(task, sections, knowledge=""):
                 if i >= 4:
                     raise clients.QueryError("一次最多呼叫 4 個工具")
                 args = json.loads(fn.get("arguments") or "{}")
-                out = run_tool(fn.get("name"), args)
+                if fn.get("name") == "query_logs" and isinstance(args.get("query"), str):
+                    args["query"] = tz.for_query(args["query"], "\n".join(seen))
+                out = tz.local(run_tool(fn.get("name"), args))
                 steps.append(f"{fn.get('name')} {json.dumps(args, ensure_ascii=False)}")
             except Exception as e:  # 把錯誤交回給 LLM 修正
                 out = f"查詢失敗: {type(e).__name__}: {e}"
                 steps.append(f"{fn.get('name')} {fn.get('arguments')} → 失敗")
-            messages.append({"role": "tool", "tool_call_id": c.get("id"), "content": mask(out)[:10000]})
+            seen.append(mask(out)[:10000])
+            messages.append({"role": "tool", "tool_call_id": c.get("id"), "content": seen[-1]})
     raise clients.QueryError("LLM 沒有輸出可用的結論")

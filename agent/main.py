@@ -15,6 +15,7 @@ import collect
 import k8s
 import notify
 import settings
+import tz
 from incidents import Incidents, names, scope, where
 from mask import mask
 
@@ -259,7 +260,7 @@ def prepare(alerts):
         if text:
             sections.append((f"告警規則 {name}", text))
     context = describe(alerts)
-    task = (f"現在時間（UTC）：{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}\n{cluster_hint()}請分析以下告警：\n{context}")
+    task = (f"現在{tz.label()}：{tz.now_text()}\n{cluster_hint()}請分析以下告警：\n{context}")
     return context, task, sections
 
 
@@ -391,7 +392,7 @@ def _patrol_report(found, others, recovered=False):
         _, part = collect.collect({"labels": labels}, queries, 9000 // min(len(found), 2))
         data += [(f"{tag(labels)} {t}".strip(), x) for t, x in part]
     sections += data_note(data, [tag(lb) for _, lb, _ in found[4:] if tag(lb)]) + data
-    task = (f"現在時間（UTC）：{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}\n{cluster_hint()}"
+    task = (f"現在{tz.label()}：{tz.now_text()}\n{cluster_hint()}"
             f"定時巡檢發現以下異常，請判斷哪些需要處理、哪些可能互相有關：\n{context}")
     if recovered:
         task += "\n\n上面這些 Pod 現在都已經恢復正常。"
