@@ -139,6 +139,15 @@ minutes = 30
 limit = 1000
 order = "count"
 
+# ---------- kube-apiserver 的 audit log：查「誰在什麼時候刪掉了服務」----------
+# 告警規則看的服務已經不在叢集裡時才會查，用來分辨是人為移除還是其他原因。查不到也不影響分析，只是信裡不會寫是誰刪的。
+# 預設適用於 audit log 寫到 kube-apiserver 的 stdout（--audit-log-path=-）、由 VLAgent 收集的環境；
+# 前半段是 VLAgent 把 JSON 攤平成欄位的樣子，後半段是整筆 JSON 留在 _msg 的樣子。$namespace 是服務原本所在的 namespace。
+[audit]
+query = '''(apiVersion:="audit.k8s.io/v1" verb:~"^delete" objectRef.namespace:="$namespace") or ("audit.k8s.io/v1" "delete" "$namespace") | sort by (_time desc) limit 500'''
+minutes = 10080
+limit = 500
+
 # ---------- 巡檢：有結果就代表異常；用來補抓告警規則還沒觸發的問題 ----------
 # 用 kube_pod_info 排除已經刪除的 Pod，否則發版換掉的舊 Pod 也會被算進來
 [[patrol]]

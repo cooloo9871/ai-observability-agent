@@ -57,6 +57,8 @@ def main():
         for x in items:
             run(f"log {kind} {x['title']}", VL + "query",
                 {"query": fill(x["query"]), "start": int(time.time()) - 60 * x.get("minutes", 15), "limit": x.get("limit", 30)}, False)
+    audit = q["audit"]
+    run("audit 刪除紀錄", VL + "query", {"query": fill(audit["query"]), "start": int(time.time()) - 60 * audit["minutes"], "limit": audit["limit"]}, False)
     for x in q["patrol"]:
         run(f"巡檢 {x['title']}", VM, {"query": x["query"]})
     sys.exit(1 if failed else 0)

@@ -4,6 +4,7 @@ import tomllib
 
 import clients
 import k8s
+import orphan
 import settings
 import tz
 from mask import secret_name
@@ -366,12 +367,17 @@ def node_from_instance(v):
     return v
 
 
-def rule_section(alertname):
-    """告警規則的內容，讓 LLM 知道這個告警在量什麼；自訂告警沒有 namespace 時特別重要。"""
-    r = clients.alert_rule(alertname)
+def rule_section(labels):
+    """告警規則的內容與來源，讓 LLM 知道這個告警在量什麼、定義在哪個資源；自訂告警沒有 namespace 時特別重要。
+
+    來源是程式對出來的（哪個 namespace 的哪個 VMRule），對不出來就明說，LLM 不可以自己猜。"""
+    rules = clients.alert_rules()
+    found, _ = orphan.find_rule(labels, rules)
+    r = found[1] if found else next((r for _, r in rules if r.get("name") == labels.get("alertname") and r.get("type") == "alerting"), None)
     if not r:
         return ""
-    return f"query: {r.get('query')}\n持續時間: {r.get('duration')} 秒" + (f"\n規則執行錯誤: {r['lastError']}" if r.get("lastError") else "")
+    return (f"query: {r.get('query')}\n持續時間: {r.get('duration')} 秒" + (f"\n規則執行錯誤: {r['lastError']}" if r.get("lastError") else "")
+            + "\n" + orphan.origin_text(labels, rules))
 
 
 def collect(alert, queries, log_limit=9000):

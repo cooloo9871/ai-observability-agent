@@ -44,12 +44,17 @@ def query_metrics(promql):
     return [(s["metric"], float(s["value"][1])) for s in d["data"]["result"]]
 
 
+def alert_rules():
+    """vmalert 目前載入的所有規則：[(群組, 規則)]。群組帶有 file（規則檔的路徑）和 name。"""
+    groups = json.loads(_get(settings.VMALERT_URL + "/api/v1/rules", {}))["data"]["groups"]
+    return [(g, r) for g in groups for r in g.get("rules", [])]
+
+
 def alert_rule(name):
     """向 vmalert 查詢告警規則的內容，找不到回傳 None。"""
-    for g in json.loads(_get(settings.VMALERT_URL + "/api/v1/rules", {}))["data"]["groups"]:
-        for r in g.get("rules", []):
-            if r.get("name") == name and r.get("type") == "alerting":
-                return r
+    for _, r in alert_rules():
+        if r.get("name") == name and r.get("type") == "alerting":
+            return r
     return None
 
 
@@ -142,8 +147,8 @@ def k8s_ids():
     return _sync_cache["ids"]
 
 
-def k8s_state(kind, namespace=None, name=None):
-    """目前叢集中某種物件的最新狀態。資料不完整或太舊時拋出 QueryError，不會回傳空清單。"""
+def _fresh_state(kind):
+    """(叢集名稱, 這種物件上次完整收集的時間)。資料不完整或太舊時拋出 QueryError。"""
     c = cluster.current() if cluster.current() is not None else settings.CLUSTER_NAME
     if not c:
         raise QueryError("這個告警沒有標示叢集，無法查詢 K8s 狀態")
@@ -158,10 +163,43 @@ def k8s_state(kind, namespace=None, name=None):
         raise QueryError(f"叢集 {c} 沒有最新的 K8s 狀態（collector 沒有安裝或已停止）")
     if kind not in kinds:
         raise QueryError(f"叢集 {c} 最近一次收集 {kind} 失敗")
+    return c, kinds[kind]
+
+
+def _state_filter(c, kind, namespace, name):
     q = f"cluster:={json.dumps(c)} kind:={json.dumps(kind)}"
-    q += "".join(f" {k}:={json.dumps(str(v))}" for k, v in (("namespace", namespace), ("name", name)) if v)
-    rows = _state_query(q + " | sort by (_time desc) partition by (namespace, name) limit 1", kinds[kind])
+    return q + "".join(f" {k}:={json.dumps(str(v))}" for k, v in (("namespace", namespace), ("name", name)) if v)
+
+
+def k8s_state(kind, namespace=None, name=None):
+    """目前叢集中某種物件的最新狀態。資料不完整或太舊時拋出 QueryError，不會回傳空清單。"""
+    c, full_at = _fresh_state(kind)
+    rows = _state_query(_state_filter(c, kind, namespace, name) + " | sort by (_time desc) partition by (namespace, name) limit 1", full_at)
     return [json.loads(r["_msg"]) for r in rows if r.get("deleted") != "true"]
+
+
+HISTORY_SECONDS = 7 * 86400   # 往前找多久的刪除紀錄；不會超過 VictoriaLogs 的保留期限
+
+
+def k8s_history(kind, namespace=None, name=None):
+    """某種物件最近的紀錄，已經刪除的也算：{(namespace, name): {"exists", "deleted_at", "obj"}}。
+
+    exists：現在還在。deleted_at：collector 發現它不見的時間（Unix 秒）；collector 停止期間刪掉的沒有紀錄，是 None。
+    obj：最後一次看到的內容，沒有就是 None。資料不完整或太舊時拋出 QueryError。"""
+    c, full_at = _fresh_state(kind)
+    rows = _state_query(_state_filter(c, kind, namespace, name) + " | sort by (_time desc) partition by (namespace, name) limit 2",
+                        time.time() - HISTORY_SECONDS)
+    out = {}
+    for r in sorted(rows, key=lambda r: r["_time"], reverse=True):
+        key, gone = (r.get("namespace", ""), r.get("name", "")), r.get("deleted") == "true"
+        if key not in out:   # 最新的一筆：刪除標記，或是物件本身；比上次完整收集還舊的物件，代表那次收集已經沒有它
+            out[key] = {"exists": not gone and _epoch(r["_time"]) >= full_at, "deleted_at": _epoch(r["_time"]) if gone else None, "obj": None}
+        if not gone and out[key]["obj"] is None:
+            try:
+                out[key]["obj"] = json.loads(r["_msg"])
+            except ValueError:
+                pass
+    return out
 
 
 def k8s_get(path, params=None):
