@@ -1,7 +1,7 @@
 """信件裡的時間一律是 TIMEZONE 設定的時區（預設 Asia/Taipei），而且都由程式換算，不交給 LLM 算。
 
 給 LLM 的資料先換好（local）；LLM 寫回來的文字若還有 UTC 就再換一次（prose）；
-指令和查詢語法裡的時間參數不換算，只補上時區，讓它指的仍是同一個時刻（for_query）。
+指令和查詢語法裡的時間參數改寫成同一個時刻的本地寫法（2026-12-29T11:58:36+08:00），只在確定安全的位置改（for_query）。
 """
 import re
 import time
@@ -151,47 +151,79 @@ def local(text):
 
 
 # ---------- 指令和查詢語法 ----------
-_PARAM_START = rf"(?<![{_NAME}.+-])"
-_Q_FULL = re.compile(_PARAM_START + rf"(?P<d>{_DATE})(?P<s>T)(?P<c>{_SECONDS})(?P<z>Z|[+-]\d{{2}}:?\d{{2}})?(?![\d:])")
-_Q_PARTIAL = re.compile(_PARAM_START + rf"(?P<d>{_DATE})(?:(?P<s>[T ])(?P<c>\d{{2}}(?::\d{{2}}(?::\d{{2}}(?:\.\d+)?)?)?))?"
-                        r"(?P<z>Z|[+-]\d{2}:?\d{2})?(?![\d:])")
-_ABSOLUTE = rf"{_DATE}(?:[T ]\d{{2}}(?::\d{{2}}(?::\d{{2}}(?:\.\d+)?)?)?)?(?:Z|[+-]\d{{2}}:?\d{{2}})?"
-_TIME_FILTER = re.compile(rf"_time:\s*(?:[<>]=?\s*)?(?:[\[(][^\])\n]*[\])]|{_ABSOLUTE}|\S+)")
+_Q_TIME = re.compile(rf"(?<![{_NAME}.+-])(?P<d>{_DATE})(?:[T ](?P<c>\d{{2}}(?::\d{{2}}(?::\d{{2}}(?:\.\d+)?)?)?))?"
+                     r"(?P<z>Z|(?:[+-]|%2B)\d{2}:?\d{2})?(?![\d:])")
+_ABSOLUTE = rf"{_DATE}(?:[T ]\d{{2}}(?::\d{{2}}(?::\d{{2}}(?:\.\d+)?)?)?)?(?:Z|(?:[+-]|%2B)\d{{2}}:?\d{{2}})?"
+_TIME_FILTER = rf"_time:\s*(?:[<>]=?\s*)?(?:[\[(][^\])\n]*[\])]|{_ABSOLUTE}|\S+)"
+_URL_KEY = rf"(?<![{_NAME}])(?:start|end|time)=[\"']?{_ABSOLUTE}"
+# 只有這三種位置的時間會被改寫，其他位置（SQL、YAML 的值、名稱……）不確定對方接受什麼寫法，一律不動
+_SPOT = re.compile(rf"(?P<since>--since-time(?:=|\s+)[\"']?{_ABSOLUTE})|(?P<filter>{_TIME_FILTER})|(?P<key>{_URL_KEY})")
+_DATA = re.compile(r"--data-urlencode|(?<![\w-])(?:-d|--data(?:-raw|-binary|-ascii)?)(?=[\s=])")
+PLAIN, ENCODED, AS_WRITTEN = ("+", True), ("%2B", False), ("+", False)   # (時區的正號怎麼寫, 要不要把 Z 換成本地時間)
 
 
-def _param(m, seen):
-    """查詢參數裡的一個絕對時間：沒寫時區就補上本地的時區（不補的話查詢端會當成 UTC 或它自己的時區），其餘不動。"""
+def _carrier(text, pos):
+    """pos 這個位置的文字是怎麼送出去的，決定時區的 + 能不能直接寫。看不出來回傳 None。"""
+    line = re.split(r"(?<!\\)\n", text[:pos])[-1]
+    sent = list(_DATA.finditer(line))
+    if sent and sent[-1].group() == "--data-urlencode":
+        return PLAIN                      # curl 會編碼，+ 不會變成空白
+    if sent:                              # -d 原樣送出：表單裡的 + 會被當成空白，要寫成 %2B；JSON 不會
+        return AS_WRITTEN if line[sent[-1].end():].lstrip(" ='\"")[:1] in ("{", "[") else ENCODED
+    if re.search(r"https?://[^\s'\"]*\?[^'\"]*$", line):
+        return ENCODED                    # 直接寫在網址裡
+    return None
+
+
+def _param(m, seen, sign, convert):
+    """參數裡的一個絕對時間，改寫後指的必須是同一個時刻。
+
+    沒寫時區：補上本地的時區，不補的話對方會當成 UTC 或它自己的時區。
+    Z：convert 時換成本地時間加時區（2026-12-29T03:58:36Z -> 2026-12-29T11:58:36+08:00）；本地時間被誤標成 Z 的只換掉 Z。
+    """
     date, clock, zone = m.group("d"), m.group("c") or "", m.group("z")
-    parts = (clock.split(".")[0].split(":") + ["00", "00"])[:3] if clock else ["00", "00", "00"]
+    whole, _, fraction = clock.partition(".")
+    parts = (whole.split(":") + ["00", "00"])[:3] if clock else ["00", "00", "00"]
     try:
         naive = datetime(*(int(x) for x in date.split("-")), *(int(x) for x in parts))
     except ValueError:
         return m.group()
-    here = offset(naive.replace(tzinfo=ZONE))
+
+    def written(at):
+        text = at.strftime(("%Y-%m-%d", "%Y-%m-%dT%H", "%Y-%m-%dT%H:%M", "%Y-%m-%dT%H:%M:%S")[len(whole.split(":")) if clock else 0])
+        return text + ("." + fraction if fraction else "") + offset(at).replace("+", sign)
     if zone is None:
-        return date + ("T" + clock if clock else "") + here
-    full = clock.count(":") == 2
-    if zone == "Z" and full and _mislabelled(seen, _text(naive.replace(tzinfo=UTC).astimezone(ZONE), True), _text(naive, True)):
-        return f"{date}T{clock}{here}"
-    return m.group()
+        return written(naive.replace(tzinfo=ZONE))
+    if zone != "Z":
+        return m.group()
+    at = naive.replace(tzinfo=UTC).astimezone(ZONE)
+    if whole.count(":") == 2 and _mislabelled(seen, _text(at, True), _text(naive, True)):
+        return written(naive.replace(tzinfo=ZONE))
+    exact = clock and (":" in clock or at.utcoffset().total_seconds() % 3600 == 0)   # 2026-12-29Z 是 UTC 的一整天，換不成本地的一整天
+    return written(at) if convert and exact else m.group()
 
 
-def for_query(text, seen=None):
-    """指令或查詢語法：時間參數指的時刻不能變，所以不換算，只處理沒寫時區（或把本地時間誤標成 Z）的。
+def for_query(text, seen=None, mail=False):
+    """指令或查詢語法裡的時間參數：改寫後必須是同一個時刻。
 
-    LLM 看到的都是本地時間，照抄進 _time:[...] 或 --since-time 時常常不帶時區。
+    mail=False（LLM 呼叫工具的查詢）：只替 _time: 裡沒寫時區的時間補上時區，LLM 照抄本地時間時常常不帶。
+    mail=True（寫進信裡給人複製的）：kubectl --since-time、LogsQL 的 _time:、curl --data-urlencode 的時間參數，
+    連 Z 也換成本地時間加時區，信裡才不會還有 UTC。直接寫在網址或 -d 裡的不能有 +，Z 保留，要補時區時寫成 %2B。
     """
-    parts, pos = [], 0
-    for f in _TIME_FILTER.finditer(text):   # _time: 後面可以是 2026-12-29 這種不完整的寫法，一樣要補
-        parts += [_Q_FULL.sub(lambda m: _param(m, seen), text[pos:f.start()]), _Q_PARTIAL.sub(lambda m: _param(m, seen), f.group())]
-        pos = f.end()
-    return "".join(parts) + _Q_FULL.sub(lambda m: _param(m, seen), text[pos:])
+    def spot(m):
+        if m.group("since"):
+            how = PLAIN if mail else None
+        elif not mail:
+            how = AS_WRITTEN if m.group("filter") else None
+        else:
+            how = _carrier(text, m.start()) or (PLAIN if m.group("filter") else None)
+        return _Q_TIME.sub(lambda t: _param(t, seen, *how), m.group()) if how else m.group()
+    return _SPOT.sub(spot, text)
 
 
 # ---------- LLM 寫的文字 ----------
-# 句子裡夾帶的指令片段：反引號、--flag 值、_time: 篩選、網址參數。這些照 for_query 處理，不換算
-_INLINE = re.compile(r"`[^`\n]+`|--[A-Za-z][\w-]*(?:=|\s+)[\"']?[^\s\"'，。；、）)]+|" + _TIME_FILTER.pattern
-                     + rf"|(?<![{_NAME}])(?:start|end|time|since|until|from|to)=[\"']?{_ABSOLUTE}")
+# 句子裡夾帶的指令片段：反引號、--flag 值、_time: 篩選、網址參數。這些照 for_query 處理，不當成句子換算
+_INLINE = re.compile(r"`[^`\n]+`|--[A-Za-z][\w-]*(?:=|\s+)(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s\"'，。；、）)]+)|" + _TIME_FILTER + "|" + _URL_KEY)
 
 
 def prose(text, seen=None):
@@ -199,19 +231,19 @@ def prose(text, seen=None):
     kept = []
 
     def keep(m):
-        kept.append(for_query(m.group(), seen))
+        kept.append(for_query(m.group(), seen, True))
         return f"\x00{len(kept) - 1}\x00"
     out = _rewrite(_INLINE.sub(keep, text), seen, True)
     return re.sub(r"\x00(\d+)\x00", lambda m: kept[int(m.group(1))], out)
 
 
 def localize(result, seen=None):
-    """LLM 的結論：說明文字換成本地時間，指令只補時區。直接修改 result。"""
+    """LLM 的結論：說明文字換成本地時間，指令裡的時間改寫成帶時區的本地時間。直接修改 result。"""
     for k in ("title", "summary", "root_cause"):
         if isinstance(result.get(k), str):
             result[k] = prose(result[k], seen)
     if isinstance(result.get("verify"), str):
-        result["verify"] = for_query(result["verify"], seen)
+        result["verify"] = for_query(result["verify"], seen, True)
     if isinstance(result.get("evidence"), list):
         result["evidence"] = [prose(x, seen) if isinstance(x, str) else x for x in result["evidence"]]
     solution = result.get("solution")
@@ -224,5 +256,5 @@ def localize(result, seen=None):
             if isinstance(x.get("step"), str):
                 x["step"] = prose(x["step"], seen)
             if isinstance(x.get("command"), str):
-                x["command"] = for_query(x["command"], seen)
+                x["command"] = for_query(x["command"], seen, True)
     return result

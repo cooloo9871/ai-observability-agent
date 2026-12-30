@@ -155,46 +155,116 @@ class ProseTest(unittest.TestCase):
         self.assertEqual(tz.prose("2026-12-29T02:00:00Z", seen), "2026-12-29 10:00:00")
 
     def test_commands_inside_a_sentence_keep_their_times(self):
-        for raw in ["先看 `kubectl -n shop logs deploy/api --since-time=2026-12-29T03:58:36Z` 的輸出",
-                    "加上 --since-time=2026-12-29T03:58:36Z 再查", "加上 --since-time 2026-12-29T03:58:36Z 再查",
-                    "用 _time:[2026-12-29T03:50:00Z, 2026-12-29T04:00:00Z] 篩選", "查 _time:>=2026-12-29T03:50:00Z 的 log", "_time:5m 內",
-                    "curl 'http://vm:8428/api/v1/query?query=up&time=2026-12-29T03:58:36Z'"]:
-            self.assertEqual(tz.prose(raw), raw)
-        self.assertEqual(tz.prose("`--since-time=2026-12-29T03:58:36Z`，也就是 03:58:36Z 之後"), "`--since-time=2026-12-29T03:58:36Z`，也就是 11:58:36 之後")
+        """They stay commands: the same moment, written with +08:00 where that is safe. They are not turned into "2026-12-29 11:58:36"."""
+        for raw, want in [
+            ("先看 `kubectl -n shop logs deploy/api --since-time=2026-12-29T03:58:36Z` 的輸出", "先看 `kubectl -n shop logs deploy/api --since-time=2026-12-29T11:58:36+08:00` 的輸出"),
+            ("加上 --since-time=2026-12-29T03:58:36Z 再查", "加上 --since-time=2026-12-29T11:58:36+08:00 再查"),
+            ("加上 --since-time 2026-12-29T03:58:36Z 再查", "加上 --since-time 2026-12-29T11:58:36+08:00 再查"),
+            ("用 _time:[2026-12-29T03:50:00Z, 2026-12-29T04:00:00Z] 篩選", "用 _time:[2026-12-29T11:50:00+08:00, 2026-12-29T12:00:00+08:00] 篩選"),
+            ("查 _time:>=2026-12-29T03:50:00Z 的 log", "查 _time:>=2026-12-29T11:50:00+08:00 的 log"), ("_time:5m 內", "_time:5m 內"),
+            ("執行 curl -s http://vlsingle:9428/q --data-urlencode 'query=_time:[2026-12-29T03:50:00Z, 2026-12-29T04:00:00Z]' 看 03:58:36Z 前後",
+             "執行 curl -s http://vlsingle:9428/q --data-urlencode 'query=_time:[2026-12-29T11:50:00+08:00, 2026-12-29T12:00:00+08:00]' 看 11:58:36 前後"),
+            ("curl 'http://vmsingle:8428/api/v1/query?query=up&time=2026-12-29T03:58:36Z'", "curl 'http://vmsingle:8428/api/v1/query?query=up&time=2026-12-29T03:58:36Z'"),
+            ("`--since-time=2026-12-29T03:58:36Z`，也就是 03:58:36Z 之後", "`--since-time=2026-12-29T11:58:36+08:00`，也就是 11:58:36 之後"),
+        ]:
+            self.assertEqual(tz.prose(raw), want)
+
+
+def instants(text):
+    """Every full time with a zone in the text, as UTC, to prove a rewrite still means the same moments."""
+    found = re.findall(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|(?:\+|%2B|-)\d{2}:\d{2})", text)
+    return [datetime.fromisoformat(x.replace("%2B", "+").replace("Z", "+00:00")).astimezone(timezone.utc) for x in found]
 
 
 class QueryTest(unittest.TestCase):
     """Commands and queries: the moment they point at must not change."""
 
-    def test_utc_and_other_offsets_are_untouched(self):
-        for raw in ["kubectl -n shop logs deploy/api --since-time=2026-12-29T03:58:36Z", "kubectl logs api --since-time=2026-12-29T12:58:36+09:00",
-                    "kubectl -n shop logs deploy/api --since=10m", "_time:[2026-12-29T03:50:00Z, 2026-12-29T04:00:00Z] error", "_time:5m offset 1h",
-                    "_time:2026-12-29Z", "_time:2026-12-29+05:30", "kubectl -n shop get pod backup-2026-12-29t03-58-36z",
-                    'max_over_time(up{job="api"}[1h] @ 1798516716)', "kubectl annotate pod api note='2026-12-29 11:58:36 restarted'"]:
-            self.assertEqual(tz.for_query(raw), raw)
+    def mail(self, raw, want, seen=None):
+        got = tz.for_query(raw, seen, True)
+        self.assertEqual(got, want)
+        self.assertEqual(tz.for_query(got, seen, True), got)       # rewriting twice changes nothing
+        if not seen and len(instants(raw)) == len(instants(got)):      # unless a zone was added or a wrong Z corrected
+            self.assertEqual(instants(got), instants(raw))
+
+    def test_utc_in_a_safe_place_becomes_local_time_with_its_offset(self):
+        for raw, want in [
+            ("kubectl -n shop logs deploy/api --since-time=2026-12-29T03:58:36Z", "kubectl -n shop logs deploy/api --since-time=2026-12-29T11:58:36+08:00"),
+            ("kubectl logs api --since-time 2026-12-28T17:58:36.5Z --tail=50", "kubectl logs api --since-time 2026-12-29T01:58:36.5+08:00 --tail=50"),
+            ("_time:[2026-12-29T03:50:00Z, 2026-12-29T04:00:00Z] error", "_time:[2026-12-29T11:50:00+08:00, 2026-12-29T12:00:00+08:00] error"),
+            ("_time:>=2026-12-29T03:50Z error", "_time:>=2026-12-29T11:50+08:00 error"), ("_time:2026-12-29T03Z", "_time:2026-12-29T11+08:00"),
+            ("curl -s http://vlsingle:9428/select/logsql/query --data-urlencode 'query=_time:[2026-12-29T03:50:00Z, 2026-12-29T04:00:00Z)' "
+             "--data-urlencode 'start=2026-12-29T03:50:00Z'",
+             "curl -s http://vlsingle:9428/select/logsql/query --data-urlencode 'query=_time:[2026-12-29T11:50:00+08:00, 2026-12-29T12:00:00+08:00)' "
+             "--data-urlencode 'start=2026-12-29T11:50:00+08:00'"),
+            ("curl -s http://vlsingle:9428/select/logsql/query \\\n  --data-urlencode 'query=_time:>=2026-12-29T03:50:00Z'",       # continued line
+             "curl -s http://vlsingle:9428/select/logsql/query \\\n  --data-urlencode 'query=_time:>=2026-12-29T11:50:00+08:00'"),
+        ]:
+            self.mail(raw, want)
+
+    def test_a_plus_would_become_a_space_in_a_url_or_in_d_so_z_stays(self):
+        for raw in ["curl -s 'http://vmsingle:8428/api/v1/query?query=up&time=2026-12-29T03:58:36Z'",
+                    "curl -s http://vlsingle:9428/select/logsql/query -d 'query=_time:[2026-12-29T03:50:00Z, 2026-12-29T04:00:00Z]'",
+                    "curl -s 'http://vlsingle:9428/select/logsql/query?query=_time:[2026-12-29T03:50:00Z, 2026-12-29T04:00:00Z]'",
+                    "curl -s http://vlsingle:9428/select/logsql/query --data 'start=2026-12-29T03:50:00Z'"]:
+            self.mail(raw, raw)
+        # no zone at all: it has to be added, written as %2B
+        self.mail("curl -s 'http://vmsingle:8428/api/v1/query?query=up&time=2026-12-29T11:58:36'",
+                  "curl -s 'http://vmsingle:8428/api/v1/query?query=up&time=2026-12-29T11:58:36%2B08:00'")
+        self.mail("curl -s http://vlsingle:9428/select/logsql/query -d 'query=_time:[2026-12-29T11:50:00, 2026-12-29T04:00:00Z]'",
+                  "curl -s http://vlsingle:9428/select/logsql/query -d 'query=_time:[2026-12-29T11:50:00%2B08:00, 2026-12-29T04:00:00Z]'")
+        self.mail("""curl -s http://example.com/q -d '{"query":"_time:[2026-12-29T11:50:00, 2026-12-29T04:00:00Z]"}'""",       # JSON is not decoded
+                  """curl -s http://example.com/q -d '{"query":"_time:[2026-12-29T11:50:00+08:00, 2026-12-29T04:00:00Z]"}'""")
+
+    def test_other_places_are_left_alone(self):
+        for raw in ["psql -c \"SELECT 1 -- recovery_target_time = '2026-12-29T03:58:36Z'\"",
+                    """kubectl -n db patch cluster pg --type=merge -p '{"spec":{"bootstrap":{"recovery":{"recoveryTarget":{"targetTime":"2026-12-29T03:58:36Z"}}}}}'""",
+                    "kubectl -n shop annotate deploy/api restarted-at=2026-12-29T03:58:36Z", "kubectl -n shop annotate deploy/api restarted-at=2026-12-29T11:58:36",
+                    "kubectl -n shop get pod backup-2026-12-29t03-58-36z", "kubectl -n shop delete job report-20261229T035836Z",
+                    "kubectl logs api --since-time=2026-12-29T12:58:36+09:00", "kubectl -n shop logs deploy/api --since=10m",
+                    "kubectl logs api --since-time=$(date -u -d '10 minutes ago' +%Y-%m-%dT%H:%M:%SZ)", "kubectl logs api --since-time=\"$SINCE\" | grep \"it's\"",
+                    "_time:5m offset 1h", "_time:2026-12-29Z", "_time:2026-12-29+05:30", 'max_over_time(up{job="api"}[1h] @ 1798516716)',
+                    "journalctl --since '2026-12-29 03:58:36' -u kubelet", "start=2026-12-29T03:58:36Z"]:
+            self.mail(raw, raw)
+
+    def test_quotes_and_dollar_signs_survive(self):
+        self.mail("""kubectl -n shop logs deploy/api --since-time="2026-12-29T03:58:36Z" | grep "$USER's" | awk '{print $1}'""",
+                  """kubectl -n shop logs deploy/api --since-time="2026-12-29T11:58:36+08:00" | grep "$USER's" | awk '{print $1}'""")
+        self.mail("""NS=shop; kubectl -n "$NS" logs deploy/api --since-time='2026-12-29T03:58:36Z' && echo "done $(date)" """,
+                  """NS=shop; kubectl -n "$NS" logs deploy/api --since-time='2026-12-29T11:58:36+08:00' && echo "done $(date)" """)
 
     def test_a_time_without_a_zone_gets_the_local_offset(self):
         for raw, want in [
             ("kubectl logs api --since-time=2026-12-29T11:58:36", "kubectl logs api --since-time=2026-12-29T11:58:36+08:00"),
+            ("kubectl logs api --since-time='2026-12-29 11:58:36'", "kubectl logs api --since-time='2026-12-29T11:58:36+08:00'"),
             ("_time:[2026-12-29T11:50:00, 2026-12-29T12:00:00] error", "_time:[2026-12-29T11:50:00+08:00, 2026-12-29T12:00:00+08:00] error"),
             ("_time:[2026-12-29 11:50:00, 2026-12-29 12:00:00)", "_time:[2026-12-29T11:50:00+08:00, 2026-12-29T12:00:00+08:00)"),
             ("_time:>=2026-12-29 11:50:00 error", "_time:>=2026-12-29T11:50:00+08:00 error"),
             ("_time:2026-12-29 error", "_time:2026-12-29+08:00 error"), ("_time:2026-12-29T11 error", "_time:2026-12-29T11+08:00 error"),
-            ("_time:[2026-12-29T11:50:00.5, 2026-12-29T12:00:00Z]", "_time:[2026-12-29T11:50:00.5+08:00, 2026-12-29T12:00:00Z]"),
         ]:
-            self.assertEqual(tz.for_query(raw), want)
-            self.assertEqual(tz.for_query(want), want)
-
-    def test_the_range_the_llm_asked_for_is_the_range_that_is_queried(self):
-        """The LLM saw 11:50 to 12:00 Taiwan time. VictoriaLogs must be asked for 03:50 to 04:00 UTC."""
-        got = re.findall(r"\d{4}-\d{2}-\d{2}T[\d:]+[+-]\d{2}:\d{2}", tz.for_query("_time:[2026-12-29T11:50:00, 2026-12-29T12:00:00]"))
-        self.assertEqual([datetime.fromisoformat(x).astimezone(timezone.utc).strftime("%H:%M") for x in got], ["03:50", "04:00"])
+            self.mail(raw, want)
 
     def test_local_time_wrongly_marked_as_utc_gets_the_local_offset(self):
         seen = "Pod api created=2026-12-29 11:40:00"
-        self.assertEqual(tz.for_query("kubectl logs api --since-time=2026-12-29T11:40:00Z", seen), "kubectl logs api --since-time=2026-12-29T11:40:00+08:00")
-        self.assertEqual(tz.for_query("kubectl logs api --since-time=2026-12-29T03:40:00Z", seen), "kubectl logs api --since-time=2026-12-29T03:40:00Z")
-        self.assertEqual(tz.for_query("kubectl logs api --since-time=2026-12-29T02:00:00Z", seen), "kubectl logs api --since-time=2026-12-29T02:00:00Z")
+        self.mail("kubectl logs api --since-time=2026-12-29T11:40:00Z", "kubectl logs api --since-time=2026-12-29T11:40:00+08:00", seen)
+        self.mail("kubectl logs api --since-time=2026-12-29T03:40:00Z", "kubectl logs api --since-time=2026-12-29T11:40:00+08:00", seen)
+        self.mail("kubectl logs api --since-time=2026-12-29T02:00:00Z", "kubectl logs api --since-time=2026-12-29T10:00:00+08:00", seen)
+        self.mail("curl -s 'http://vmsingle:8428/api/v1/query?query=up&time=2026-12-29T11:40:00Z'",
+                  "curl -s 'http://vmsingle:8428/api/v1/query?query=up&time=2026-12-29T11:40:00%2B08:00'", seen)
+
+    def test_tool_queries_only_get_a_missing_zone(self):
+        """The query of a tool call is sent url-encoded by the agent. Only a time without a zone needs fixing."""
+        for raw, want in [
+            ("_time:[2026-12-29T11:50:00, 2026-12-29T12:00:00] error", "_time:[2026-12-29T11:50:00+08:00, 2026-12-29T12:00:00+08:00] error"),
+            ("_time:[2026-12-29T11:50:00.5, 2026-12-29T04:00:00Z]", "_time:[2026-12-29T11:50:00.5+08:00, 2026-12-29T04:00:00Z]"),
+            ("_time:>=2026-12-29T03:50:00Z error", "_time:>=2026-12-29T03:50:00Z error"), ("_time:5m error", "_time:5m error"),
+            ('"2026-12-29T11:58:36" _time:1h', '"2026-12-29T11:58:36" _time:1h'),
+        ]:
+            self.assertEqual(tz.for_query(raw), want)
+        self.assertEqual(tz.for_query("_time:>=2026-12-29T11:40:00Z", "created=2026-12-29 11:40:00"), "_time:>=2026-12-29T11:40:00+08:00")
+
+    def test_the_range_the_llm_asked_for_is_the_range_that_is_queried(self):
+        """The LLM saw 11:50 to 12:00 Taiwan time. VictoriaLogs must be asked for 03:50 to 04:00 UTC."""
+        self.assertEqual([x.strftime("%H:%M") for x in instants(tz.for_query("_time:[2026-12-29T11:50:00, 2026-12-29T12:00:00]"))], ["03:50", "04:00"])
 
 
 class ZoneTest(unittest.TestCase):
@@ -214,8 +284,8 @@ class ZoneTest(unittest.TestCase):
         a, b = zone("America/New_York")
         with a, b:
             self.assertEqual(tz.local("2026-07-01T12:00:00Z 2026-12-29T12:00:00Z"), "2026-07-01 08:00:00 2026-12-29 07:00:00")
-            self.assertEqual(tz.for_query("--since-time=2026-07-01T08:00:00"), "--since-time=2026-07-01T08:00:00-04:00")
-            self.assertEqual(tz.for_query("--since-time=2026-12-29T07:00:00"), "--since-time=2026-12-29T07:00:00-05:00")
+            self.assertEqual(tz.for_query("--since-time=2026-07-01T08:00:00", mail=True), "--since-time=2026-07-01T08:00:00-04:00")
+            self.assertEqual(tz.for_query("--since-time=2026-12-29T07:00:00Z", mail=True), "--since-time=2026-12-29T02:00:00-05:00")
 
     def test_unknown_zone_stops_the_agent_with_a_clear_message(self):
         r = subprocess.run([sys.executable, "-c", "import tz"], env={**os.environ, "TIMEZONE": "Taipei"}, cwd=os.path.join(ROOT, "agent"),
@@ -228,7 +298,7 @@ class ZoneTest(unittest.TestCase):
             z = tz.zone_of("Asia/Taipei")
         with mock.patch.object(tz, "ZONE", z):
             self.assertEqual(tz.local("2026-12-29T03:58:36Z"), "2026-12-29 11:58:36")
-            self.assertEqual(tz.for_query("--since-time=2026-12-29T11:58:36"), "--since-time=2026-12-29T11:58:36+08:00")
+            self.assertEqual(tz.for_query("--since-time=2026-12-29T03:58:36Z", mail=True), "--since-time=2026-12-29T11:58:36+08:00")
 
 
 # ---------- complete emails from fake data ----------
@@ -269,11 +339,12 @@ ALERT = {"status": "firing", "startsAt": "2026-12-29T03:59:00.000Z", "annotation
          "labels": {"alertname": "PodCrashLooping", "severity": "critical", "cluster": "lab", "namespace": "shop", "pod": POD, "container": "app"}}
 COMMANDS = [     # (what the LLM wrote, what the email must show)
     ("kubectl -n shop rollout restart deploy/api", "kubectl -n shop rollout restart deploy/api"),
-    ("kubectl -n shop logs deploy/api --since-time=2026-12-29T03:58:36Z", "kubectl -n shop logs deploy/api --since-time=2026-12-29T03:58:36Z"),      # real UTC
+    ("kubectl -n shop logs deploy/api --since-time=2026-12-29T03:58:36Z", "kubectl -n shop logs deploy/api --since-time=2026-12-29T11:58:36+08:00"),   # UTC
     ("kubectl -n shop logs deploy/api --since-time=2026-12-29T11:58:36", "kubectl -n shop logs deploy/api --since-time=2026-12-29T11:58:36+08:00"),   # no zone
     ("kubectl -n shop logs deploy/api --since-time=2026-12-29T11:40:00Z", "kubectl -n shop logs deploy/api --since-time=2026-12-29T11:40:00+08:00"),  # local marked Z
 ]
 VERIFY = "curl -s http://vlsingle:9428/select/logsql/query --data-urlencode 'query=_time:[2026-12-29T03:50:00Z, 2026-12-29T04:00:00Z] kubernetes.pod_namespace:=\"shop\"'"
+VERIFY_SHOWN = VERIFY.replace("2026-12-29T03:50:00Z, 2026-12-29T04:00:00Z", "2026-12-29T11:50:00+08:00, 2026-12-29T12:00:00+08:00")
 ANSWER = {
     "title": "kubernetes-admin 在 03:58Z 刪掉 Secret api-db，Deployment api 起不來", "needs_action": True, "confidence": "高",
     "summary": "namespace shop 的 Deployment api（container app）從 2026-12-29 03:58:36 UTC 開始 CrashLoopBackOff，服務中斷。",
@@ -343,8 +414,8 @@ class Fake:
 
 
 def outside_commands(text):
-    """The email without the commands to copy: whole lines, and the flag quoted inside a sentence."""
-    keep = [x[1] for x in COMMANDS] + [VERIFY]
+    """The email without the commands to copy: whole lines, and the flag quoted inside a sentence. Those keep the ISO form, with +08:00."""
+    keep = [x[1] for x in COMMANDS] + [VERIFY_SHOWN]
     return re.sub(r"--since-time=\S+", "", "\n".join(line for line in text.splitlines() if line not in keep))
 
 
@@ -353,6 +424,8 @@ class MailTest(unittest.TestCase):
         subject, text, page = mail
         for part in (subject, outside_commands(text), outside_commands(html.unescape(re.sub(r"<[^>]+>", "\n", page)))):
             self.assertIsNone(UTC_LEFT.search(part), UTC_LEFT.search(part))
+        self.assertIsNone(re.search(r"\d{2}:\d{2}(?:\.\d+)?Z", subject + text + page))      # commands included: no time ends in Z
+        self.assertEqual(instants(text), [x.astimezone(timezone.utc) for x in instants(text)])
         self.assertEqual(text.count("信中的時間都是台灣時間（UTC+8）。"), 1)
         self.assertIn("台灣時間（UTC+8）", page)
         return subject, text
@@ -364,16 +437,18 @@ class MailTest(unittest.TestCase):
         self.assertIn("從 2026-12-29 11:58:36 開始 CrashLoopBackOff", text)
         self.assertIn("2026-12-29 11:58:36 到 11:58:37，kubernetes-admin 刪掉了 Secret api-db，Pod " + POD + " 在 11:58:36 重開後讀不到密碼。"
                       "前一晚 01:30:00 也出現過一次同樣的錯誤。", text)
-        self.assertIn("（可先用 --since-time=2026-12-29T03:58:36Z 看 11:58:36 之後的 log）", text)
-        for _, shown in COMMANDS:
+        self.assertIn("（可先用 --since-time=2026-12-29T11:58:36+08:00 看 11:58:36 之後的 log）", text)
+        for written, shown in COMMANDS:
             self.assertIn("\n" + shown + "\n", text)
-        self.assertIn("\n" + VERIFY + "\n", text)
+            self.assertEqual(instants(shown)[:1], instants(written.replace("11:58:36", "11:58:36+08:00").replace("11:40:00Z", "11:40:00+08:00"))[:1])
+        self.assertIn("\n" + VERIFY_SHOWN + "\n", text)
+        self.assertEqual(instants(VERIFY_SHOWN), instants(VERIFY))
 
     def test_the_llm_is_only_shown_local_times(self):
         fake = Fake()
         fake.alert_mail()
         shown = "\n".join(fake.shown)
-        self.assertIsNone(UTC_LEFT.search(re.sub(r"--since-time=\S+|_time:\[[^\]]*\]", "", shown)), UTC_LEFT.search(shown))     # the two examples in the prompt
+        self.assertIsNone(UTC_LEFT.search(re.sub(r"--since-time=\S+|_time:\[[^\]]*\]|_time:>=\S+", "", shown)), UTC_LEFT.search(shown))     # the two examples in the prompt
         for want in ["現在台灣時間（UTC+8）：2026-12-29 12:05:00", "開始於 2026-12-29 11:59:00.000", "created=2026-12-29 11:40:00",
                      "startedAt=2026-12-29 11:58:36, finishedAt=2026-12-29 11:58:37", "建立於 2026-12-29 01:30:00",                # Pod, ReplicaSet
                      "2026-12-29 11:58:37 Warning BackOff", "2026-12-29 01:30:00 Warning Failed",                                # Events
