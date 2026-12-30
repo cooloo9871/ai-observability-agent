@@ -1404,6 +1404,8 @@ manifest 不需要修改，6.6 會直接從 GitHub 套用：[`node-problem-detec
 ## 6.6 部署
 
 ```bash
+$ kubectl apply -f https://raw.githubusercontent.com/cooloo9871/ai-observability-agent/v0.1.18/collector/alert-rules-rbac.yaml
+
 $ kubectl apply -f k8s-state-collector.yaml
 
 $ kubectl apply -f ai-agent.yaml
@@ -1414,6 +1416,8 @@ $ kubectl -n monitoring rollout status deploy/k8s-state-collector
 $ kubectl -n monitoring rollout status deploy/ai-agent
 $ kubectl -n monitoring rollout status ds/node-problem-detector
 ```
+
+第一行讓 collector 唯讀 VMRule 和抓取設定，信才能指出告警來自哪個 VMRule，[說明在此](leftover-alert-rules.md)。
 
 ## 6.7 連線檢查
 
@@ -2063,15 +2067,10 @@ $ curl -s 'http://<NODE_IP>:30080/api/v1/query' --data-urlencode 'query=count by
 
 空的才是對的。和階段 4 相比，`up == 1` 的清單會多出這些 `job`：`ai-agent`、`monitoring/node-problem-detector`、`monitoring/vlagent-vlagent`、`vmalert-vmalert`、`vmalert-vmalert-logs`、`vmalertmanager-vmalertmanager`，以及幾個 `-reloader-http`。
 
-**4. 五條連線都正常**
+**4. 五條連線都正常**（輸出同 6.7，五行都是 `OK`）
 
 ```bash
 $ kubectl -n monitoring exec deploy/ai-agent -- python /app/check_connections.py
-OK    VictoriaMetrics: 131 pods
-OK    VictoriaLogs: receiving Kubernetes logs
-OK    Kubernetes state: receiving state from victoria-lab
-OK    LLM: local-main supports tool calling
-OK    SMTP: login succeeded
 ```
 
 **5. 平台自我監控沒有觸發**
@@ -2494,7 +2493,7 @@ $ kubectl -n monitoring delete daemonset,serviceaccount,vmpodscrape node-problem
 $ kubectl delete clusterrolebinding node-problem-detector
 $ kubectl -n monitoring delete deployment,service,networkpolicy,serviceaccount,vmservicescrape ai-agent
 $ kubectl -n monitoring delete deployment,serviceaccount k8s-state-collector
-$ kubectl delete clusterrole,clusterrolebinding k8s-state-collector-readonly
+$ kubectl delete clusterrole,clusterrolebinding k8s-state-collector-readonly k8s-state-collector-alert-rules
 $ kubectl -n monitoring delete configmap ai-agent-config ai-agent-settings k8s-state-collector-settings
 
 # 階段 5
