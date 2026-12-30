@@ -83,6 +83,12 @@ def pod_line(p):
     res = {c["name"]: c.get("resources", {}) for c in spec.get("containers", [])}
     lines = [f"Pod {p['metadata']['name']} phase={st.get('phase')} node={spec.get('nodeName')} "
              f"created={p['metadata'].get('creationTimestamp')} {st.get('reason', '')} {st.get('message', '')}".rstrip()]
+    labels = selector_text(p["metadata"].get("labels"))
+    claims = [v["persistentVolumeClaim"]["claimName"] for v in spec.get("volumes", []) if v.get("persistentVolumeClaim")]
+    if labels:   # 角色（例如 primary、replica）通常只寫在 label
+        lines.append("  labels " + (labels if len(labels) <= 400 else labels[:400] + "…"))
+    if claims:   # Pod 重建後這些 PVC 的資料還在
+        lines.append("  PVC " + "、".join(claims))
     for c in st.get("conditions", []):
         if c.get("status") != "True" and c.get("reason") != "PodCompleted":
             lines.append(f"  condition {c['type']}={c['status']} {c.get('reason', '')} {c.get('message', '')}")

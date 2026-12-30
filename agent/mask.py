@@ -14,6 +14,12 @@ _RULES = [
     (re.compile(r"(?i)(" + _KEY + r"""\s*[=:]\s*)(?!\\?["'*])[^\s,;&"'}]+"""), r"\1***"),
     (re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]*[a-zA-Z]\b"), "[email 已遮罩]"),
 ]
+_NAME = re.compile(_KEY + "$", re.I)
+
+
+def secret_name(name):
+    """欄位名稱看起來是密碼、token 這類：整個值都不該送出去（值裡有空白時，上面的規則只遮得到第一段）。"""
+    return bool(_NAME.match(name))
 
 
 def mask(text):

@@ -13,6 +13,7 @@
 - 沒有 kubectl create pvc 這個指令，重建 PVC 要用 kubectl apply -f - 搭配 heredoc。
 - nodeSelector 或 affinity 沒有符合的 Node：不要隨便幫 Node 貼 label，那可能與實際硬體不符。預設做法是修改或移除 Deployment 的條件；只有確定硬體符合時才貼 label，並在步驟中說明。
 - PVC 的 storageClassName、accessModes 建立後不能改。從未 Bound 的 PVC 沒有資料，可以刪掉重建；已 Bound 的要先備份。
+- 刪除還被 Pod 掛著的 PVC：PVC 會停在 Terminating，kubectl 也會卡著不回來，要等用它的 Pod 消失才會真的刪掉。所以先 kubectl -n <namespace> delete pvc <name> --wait=false，再刪 Pod。先刪 Pod 的話，控制器會馬上用同一個 PVC 把 Pod 建回來。
 - Job 的 Pod template 不能修改，要刪除後重新建立。重建時要保留原本的 image、command 和設定。
 - 程式啟動很慢而被 liveness probe 砍掉：加 startupProbe，不要只拉長 liveness 的時間。
 - 不確定正確值（密碼、網址、image 版本、設定內容）時用 <說明> 表示，不要猜。

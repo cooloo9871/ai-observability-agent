@@ -17,6 +17,9 @@ def is_read_only(cmd):
     return all(READ_ONLY.match(p) and not re.search(r"[;&`>]|\$\(|\|\s*(xargs|sh|bash|kubectl)", p) for p in parts)
 
 
+# 刪掉就救不回來的動作：PVC、PV、namespace，或直接刪檔案
+DESTROYS_DATA = re.compile(r"\bdelete\b.*\b(pvc|pv|persistentvolumeclaims?|persistentvolumes?|ns|namespaces?)\b|\brm\s+-\w*r|\b(destroy|drop\s+(database|table))\b", re.I)
+
 NO_CLUSTER = "未標示叢集"
 NOTE = "注意"
 PLACE = "對象"   # 由程式查 K8s 得到的告警對象位置
@@ -75,7 +78,9 @@ def _solution(result, cluster=None):
         if cmd:
             if x.get("check"):
                 out.append(f"# 注意：這個指令沒有通過自動檢查（{x['check'][:150]}）")
-            if not is_read_only(cmd):
+            if DESTROYS_DATA.search(cmd):
+                out.append("# 會永久刪除資料，執行前請確認有備份或其他完好的副本")
+            elif not is_read_only(cmd):
                 out.append("# 會變更環境，執行前請確認")
             out.append(_with_context(cmd, cluster) + "\n")   # 不縮排，多行指令才能直接複製執行
     return "\n".join(out).rstrip()
