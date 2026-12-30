@@ -51,7 +51,7 @@
 - Perses 是面板，從 VMSingle 和 VLSingle 讀資料（圖上的虛線），使用者用瀏覽器看。它不在告警流程內，所以沒有編號。
 - VictoriaMetrics Operator 依照 VM*、VL* 這些資源，建立並管理對應的 Pod。它不在資料流內，所以圖上沒有連線，也沒有編號。
 
-> **第 10 步的告警**名稱都以 `AIAgent` 開頭，共五種：ai-agent 停止、LLM 不能用、分析一直失敗、寄信失敗、告警處理不完。條件見[附錄 D.3](#alert-list)。
+> **第 10 步的告警**名稱都以 `AIAgent` 開頭，共六種：ai-agent 停止、LLM 不能用、分析一直失敗、寄信失敗、告警處理不完、叢集名稱設錯。條件見[附錄 D.3](#alert-list)。
 >
 > VMAgent 平常就會抓 ai-agent 的 `/metrics`，所以能發現這些狀況。
 
@@ -145,7 +145,7 @@ $ mkdir -p ~/observability && cd ~/observability
 | 6.1 | `config/queries.toml`、`knowledge.md`、`runbook.md` | `v0.1.16` | ai-agent 的查詢範本、環境說明、修復手冊，組成 ConfigMap `ai-agent-config` |
 | 6.5 | `node-problem-detector/node-problem-detector.yaml` | `v0.1.16` | Node Problem Detector 的 DaemonSet、RBAC、VMPodScrape |
 | 7.3 | `platform/vmrule-k8s.yaml`、`vmrule-apiserver.yaml`、`vmrule-node-exporter.yaml` | commit `f9edb67` | 面板要用的 recording rule，共 40 條 |
-| 7.4 | `alerting/vmrule-generic.yaml`、`vmrule-logs.yaml` | `v0.1.16` | 32 條告警規則，以及統計 error log 的規則 |
+| 7.4 | `alerting/vmrule-generic.yaml`、`vmrule-logs.yaml` | `v0.1.16` | 33 條告警規則，以及統計 error log 的規則 |
 | 8.5 | `perses/dashboards/` 裡的 23 個 YAML | commit `f9edb67` | Perses 的 23 個面板 |
 | 選用 C、D | `tests/faulty-apps.yaml`、`tests/node-kernel-error.yaml` | `v0.1.16` | 測試用的故障服務 |
 
@@ -478,7 +478,6 @@ vmsingle-vmsingle   Bound    pvc-07ad3be6-e281-45b2-bce6-2a8a279224d3   50Gi    
 * `selectAllByDefault` 讓 VMAgent 去所有 namespace 找這些 scrape 資源。後面部署的 ai-agent 也靠這個設定才會被抓到，少了它會收到誤報的 `AIAgentDown`。
 
 > `externalLabels.cluster` **一定要加**。社群面板每個查詢都帶 `{cluster="$cluster"}`，告警規則也都依 `cluster` 分組。沒有這個 label，面板沒資料，告警信也不知道是哪個叢集。
-> 這個名稱必須和階段 6 `ai-agent-settings.yaml` 的 `CLUSTER_NAME` 一樣。
 
 建立 `vmagent.yaml`：
 
@@ -1086,7 +1085,7 @@ configmap/ai-agent-config created
 
 這個檔案有**六個地方要換成你的值**：兩個 `CLUSTER_NAME`、`LLM_URL`、`LLM_MODEL`、`SMTP_USER`、`MAIL_TO`。
 
-* 叢集名稱必須和階段 4 `vmagent.yaml` 的 `externalLabels.cluster` 一樣：
+* 叢集名稱必須和 `vmagent.yaml` 的一樣：
 
 ```bash
 $ kubectl -n monitoring get vmagent vmagent -o jsonpath='{.spec.externalLabels.cluster}{"\n"}'
@@ -1610,10 +1609,10 @@ alert-gmail-config   4s    operational
 
 ## 7.4 告警規則
 
-[`alerting/vmrule-generic.yaml`](https://github.com/cooloo9871/ai-observability-agent/blob/v0.1.16/alerting/vmrule-generic.yaml) 是通用的告警規則（VMRule `generic-alerts`，32 條告警），涵蓋所有 namespace，新服務部署後自動納入：
+[`alerting/vmrule-generic.yaml`](https://github.com/cooloo9871/ai-observability-agent/blob/v0.1.16/alerting/vmrule-generic.yaml) 是通用的告警規則（VMRule `generic-alerts`，33 條告警），涵蓋所有 namespace，新服務部署後自動納入：
 
 - 27 條一般告警：Pod、workload、節點、儲存、log 和監控本身的問題，由 ai-agent 分析後寄信。
-- 5 條 `AIAgent*` 告警：平台自己的問題，由 Alertmanager 直接寄信。
+- 6 條 `AIAgent*` 告警：平台自己的問題，由 Alertmanager 直接寄信。
 
 每一條的觸發條件、持續時間和嚴重程度，以及哪些情況不會寄信，見[附錄 D：會寄信的事件](#alert-list)。
 
@@ -1752,7 +1751,7 @@ $ kubectl -n monitoring port-forward svc/vmalert-vmalert 8080:8080
 
 平台自己壞掉時，Alertmanager 直接寄信給你。這些告警不經過 ai-agent，所以 ai-agent 或 LLM 壞掉時信還是會到：
 
-共五種：`AIAgentDown`、`AIAgentLLMDown`、`AIAgentAnalysisFailing`、`AIAgentMailFailing`、`AIAgentQueueStuck`。各自的條件和代表的意思見[附錄 D.3](#alert-list)。
+共六種：`AIAgentDown`、`AIAgentLLMDown`、`AIAgentAnalysisFailing`、`AIAgentMailFailing`、`AIAgentQueueStuck`、`AIAgentClusterNameConflict`。各自的條件和代表的意思見[附錄 D.3](#alert-list)。
 
 * LLM 檢查是每 5 分鐘送一個很小的請求，要求模型呼叫一個 tool。它能發現 server 連不到、API key 錯誤、模型名稱不存在、模型不會 tool calling。
 * 單獨一次分析失敗、單獨一次 LLM 檢查失敗、ai-agent 重啟，都不會寄信。
@@ -2409,7 +2408,7 @@ $ kubectl -n default delete service svc-promgo --ignore-not-found
 | `FAIL LLM`，HTTP 401 | API key 錯誤 |
 | `FAIL LLM`，HTTP 404 | `LLM_URL` 錯誤，不要包含 `/chat/completions` |
 | `FAIL LLM`，「did not call the tool」 | 模型不支援 tool calling，換一個模型 |
-| `FAIL Kubernetes state` | k8s-state-collector 沒有執行、連不到 VLSingle，或它的 `CLUSTER_NAME` 和 `vmagent.yaml` 的 `cluster` 不一樣 |
+| `FAIL Kubernetes state` | k8s-state-collector 沒有執行、連不到 VLSingle，或名稱不一致（訊息會寫出來） |
 | `FAIL SMTP` | 要用應用程式密碼，不是 Gmail 的登入密碼 |
 | 告警有觸發，但沒有收到信 | 先確認 7.1 的兩個設定是 `true`，再看 ai-agent 的 log。出現「不需處理，不寄信」代表 AI 判斷不需要處理；出現「略過告警」代表是 D.5 的「同一件事已經寄過」或「namespace 被排除」。其他情況見附錄 D.5 |
 | ai-agent 明明在執行，卻收到 `AIAgentDown` | VMAgent 沒有抓到 ai-agent。確認 `vmagent.yaml` 有 `selectAllByDefault: true` |
@@ -2417,8 +2416,8 @@ $ kubectl -n default delete service svc-promgo --ignore-not-found
 | ai-agent 壞了，卻沒有收到 `AIAgent*` 的信 | `vmalertmanagerconfig.yaml` 的信箱沒有換成你的，或 SMTP 帳號不能用了。用 `kubectl -n monitoring get vmalertmanagerconfig alert-gmail-config -o yaml` 確認 |
 | 收到的告警不在附錄 D 裡（例如 `KubeletDown`） | 有別的規則在執行，通常是從 `PrometheusRule` 複製來的。見 [Prometheus 物件的轉換](prometheus-conversion.md)第 4 節 |
 | control plane 的 `up` 是 0 或沒有資料 | 階段 0 沒有在每一台 control plane 節點都做 |
-| 想改信裡顯示的叢集名稱 | `vmagent.yaml` 的 `externalLabels.cluster` 和 `ai-agent-settings.yaml` 的兩個 `CLUSTER_NAME` 要一起改，`kubectl apply -f` 後執行下面那行 `rollout restart`。舊名稱會暫時被當成失聯的叢集：5 到 10 分鐘後觸發 `ClusterMetricsMissing`（約 1 小時後解除），約 15 分鐘後觸發 `K8sStateStale`，連線檢查的 `Kubernetes state` 也會是 `FAIL`（這兩項 24 小時後恢復），可能各收到一封信。還沒修好的問題會用新名稱再寄一次。面板的舊資料留在舊名稱下 |
 | 面板全部沒有資料 | `vmagent.yaml` 的 `externalLabels.cluster` 沒有設定，或階段 7 的 recording rule 還沒有值 |
+| 想改叢集名稱 | `vmagent.yaml` 的 `externalLabels.cluster` 和 `ai-agent-settings.yaml` 的兩個 `CLUSTER_NAME` 改成新名稱，`kubectl apply -f` 後執行下面那行 `rollout restart` 就好。平台認得出是同一個叢集，舊名稱不會被當成失聯。只改一部分，10 分鐘後會收到 `AIAgentClusterNameConflict`。還沒修好的問題會再寄一次，面板的舊資料留在舊名稱下。0.1.16（含）以前會把舊名稱當成失聯（`ClusterMetricsMissing`、`K8sStateStale`） |
 
 > 這份文件的原則是每個檔案只套用一次。如果建檔時填錯值，需要事後修正，請改好檔案再 `kubectl apply -f` 一次；改的是 `ai-agent-settings.yaml`、ConfigMap `ai-agent-config` 或 Secret 時，還要執行 `kubectl -n monitoring rollout restart deploy/ai-agent deploy/k8s-state-collector`，Pod 才會讀到新的值。
 
@@ -2651,7 +2650,7 @@ $ kubectl get pv | grep monitoring/
 
 # 附錄 D：會寄信的事件
 
-平台會寄信的事件共 36 種：27 種一般告警、4 種巡檢、5 種平台自己的告警。下面的表格和 GitHub 上的規則檔一致，有自動測試檢查。
+平台會寄信的事件共 37 種：27 種一般告警、4 種巡檢、6 種平台自己的告警。下面的表格和 GitHub 上的規則檔一致，有自動測試檢查。
 
 - **持續**：條件要連續成立這麼久才會告警。「立即」代表條件成立後的下一次檢查就告警（規則每 30 秒或 1 分鐘檢查一次）。
 - **嚴重程度**：`critical` 的信主旨開頭是 `[嚴重]`，`warning` 是 `[警告]`。
@@ -2703,9 +2702,9 @@ $ kubectl get pv | grep monitoring/
 |---|---|---|---|---|
 | `PVCAlmostFull` | PVC 快滿 | 剩餘空間不到 15% | 5 分鐘 | `warning` |
 | `LogErrorSpike` | error log 突然變多 | 同一個容器 5 分鐘內的 error log 超過 30 筆，而且超過過去一天平均的 3 倍。統計要先累積 30 分鐘才開始判斷 | 2 分鐘 | `warning` |
-| `ClusterMetricsMissing` | 整個叢集都沒有指標，這段時間它的問題都不會告警 | 1 小時前有指標的叢集，現在完全沒有 | 5 分鐘 | `critical` |
+| `ClusterMetricsMissing` | 整個叢集都沒有指標，這段時間它的問題都不會告警 | 1 小時前有指標的叢集，現在完全沒有。改名的不算 | 5 分鐘 | `critical` |
 | `TargetDown` | 某個抓取目標抓不到指標 | 目標的 `up` 是 0 | 5 分鐘 | `warning` |
-| `K8sStateStale` | K8s 狀態停止更新，分析時看不到 K8s 物件和 Events | k8s-state-collector 超過 10 分鐘沒有送資料 | 5 分鐘 | `warning` |
+| `K8sStateStale` | K8s 狀態停止更新，分析時看不到 K8s 物件和 Events | k8s-state-collector 超過 10 分鐘沒有送資料。改名的不算 | 5 分鐘 | `warning` |
 | `AlertRuleError` | 監控規則執行失敗，那條規則等於沒有作用 | 5 分鐘內有規則執行出錯 | 5 分鐘 | `warning` |
 
 ## D.2 巡檢（4 種）
@@ -2724,7 +2723,7 @@ ai-agent 啟動 1 分鐘後做第一次巡檢，之後每小時一次，用來�
 - 同一個對象 24 小時內只會被巡檢提出一次。
 - AI 判斷不需要處理，或 AI 分析失敗時，巡檢不寄信。
 
-## D.3 平台自己的告警（5 種）
+## D.3 平台自己的告警（6 種）
 
 同樣在 `vmrule-generic.yaml`（群組 `ai-agent`）。這些告警不經過 ai-agent，由 Alertmanager 直接寄信，信裡沒有 AI 分析。
 
@@ -2735,6 +2734,7 @@ ai-agent 啟動 1 分鐘後做第一次巡檢，之後每小時一次，用來�
 | `AIAgentAnalysisFailing` | LLM 檢查有回應，但真正的分析會失敗 | 2 天內有 2 次以上分析失敗。最後一次失敗的 12 小時後解除 | 立即 | `warning` |
 | `AIAgentMailFailing` | 有告警沒有送到任何人手上 | 1 小時內有信重試 3 次後還是寄不出去 | 立即 | `critical` |
 | `AIAgentQueueStuck` | 信件會延遲，ai-agent 過載或卡住 | 一直有告警在排隊等待分析 | 30 分鐘 | `warning` |
+| `AIAgentClusterNameConflict` | 叢集名稱設錯，信裡會寫出名稱 | 同一個叢集的三處名稱不一樣，或兩個叢集用了同一個名稱 | 10 分鐘 | `warning` |
 
 ## D.4 自己加的規則
 

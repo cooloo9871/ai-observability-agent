@@ -241,9 +241,14 @@ spec:
       interval: 1m
       rules:
         # 整個叢集沒有資料時，其他告警都不會觸發，所以要另外通知
+        # 最後三行：叢集改名後，舊名稱 1 小時前的 kube-system Pod（用 UID 比對）現在還在別的名稱下回報，就不是失聯
+        # 只用查得到的指標判斷，所以 ai-agent 停止也不影響；認不出來時（例如該叢集沒有 kube-state-metrics）照常告警
         - alert: ClusterMetricsMissing
           expr: |
             group by (cluster) (last_over_time(up{cluster!=""}[5m] offset 1h)) unless group by (cluster) (up)
+            unless on (cluster) group by (cluster) (
+              group by (cluster, uid) (last_over_time(kube_pod_info{namespace="kube-system"}[5m] offset 1h))
+              and on (uid) group by (uid) (kube_pod_info{namespace="kube-system"}))
           for: 5m
           labels: { severity: critical }
           annotations:
@@ -316,6 +321,23 @@ spec:
               過去 1 小時有 {{ $value }} 封分析結果重試 3 次都寄不出去。
               查看原因：kubectl -n monitoring logs deploy/ai-agent | grep "寄信失敗"
               注意：這封通知和 agent 如果用同一個 SMTP 帳號，帳號或密碼失效時連這封也收不到。
+        # 第一行：ai-agent 每分鐘比對，同一個叢集的 K8s 狀態和 metrics 用了不同名稱，或它自己的 CLUSTER_NAME 和 metrics 的名稱不同
+        # 第二行：兩個叢集的 kube-system 不會在同一秒建立，同一個名稱下有兩個建立時間，代表兩個叢集取了同樣的名稱
+        # 改名當下的短暫不一致、同名重建叢集都不會超過 10 分鐘
+        - alert: AIAgentClusterNameConflict
+          expr: |
+            max by (cluster, component, name, metrics_name) (ai_agent_cluster_name_mismatch) > 0
+            or count by (cluster) (count_values by (cluster) ("created", kube_namespace_created{namespace="kube-system"})) > 1
+          for: 10m
+          labels: { severity: warning }
+          annotations:
+            summary: "{{ if $labels.component }}同一個叢集用了兩個名稱{{ else }}兩個叢集用了同一個名稱{{ end }}"
+            description: >-
+              {{ if $labels.component }}{{ $labels.component }} 的 CLUSTER_NAME 是 {{ $labels.name }}，但同一個叢集的 vmagent 用
+              externalLabels.cluster={{ $labels.metrics_name }} 送 metrics。請把兩邊改成同一個名稱。
+              改好之前，這個叢集的告警信可能沒有 K8s 物件和 Events，或標示成另一個叢集。{{ else }}有
+              {{ $value }} 個不同的叢集都用 {{ $labels.cluster }} 這個名稱送 metrics，它們的資料和告警會混在一起，分不出是哪一個。
+              請把其中一個改成別的名稱：vmagent 的 externalLabels.cluster 和 k8s-state-collector 的 CLUSTER_NAME 一起改。{{ end }}
         - alert: AIAgentQueueStuck
           expr: max by (cluster) (ai_agent_queue_length) > 0
           for: 30m

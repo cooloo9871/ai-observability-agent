@@ -301,6 +301,19 @@ kubectl -n monitoring logs deploy/k8s-state-collector
 
 The alert rules run only in the central cluster. Your own rules must keep the label, for example `sum by (cluster, namespace)`. Otherwise the email says the cluster is unknown.
 
+### Rename a cluster
+
+Change the name in all three places from step 1 (in the central cluster: `externalLabels.cluster` of its `VMAgent` and `CLUSTER_NAME` in `config/settings.env`), apply them, and restart the collector and the agent. Nothing else is needed.
+
+The platform recognises the cluster under its new name, because the UID of its `kube-system` namespace and the UIDs of its Pods do not change:
+
+- The old name is not reported as a lost cluster (`ClusterMetricsMissing`, `K8sStateStale`), is not patrolled and does not fail the connection check. This needs kube-state-metrics and the collector in that cluster; without them the old name alerts as before.
+- A problem already mailed under the old name is not mailed again under the new one. This holds for another cluster only: renaming the central cluster restarts the agent, which forgets what it has mailed, so problems that are still open are mailed once more.
+- If only some of the places were changed, `AIAgentClusterNameConflict` tells you after 10 minutes which setting has which name. It cannot see a `VLAgent` that still sends the old name; an email about those logs then says that the cluster was renamed.
+- A cluster that really disappears still alerts as before. If it disappears within an hour of the rename, the email carries the old name.
+
+Old metrics, logs and dashboards stay under the old name. `LogErrorSpike` starts a new baseline for clusters that label their logs, so it stays silent for the first 30 minutes after the rename.
+
 Set `KUBECTL_CONTEXT=true` in `config/settings.env` to add `--context <cluster>` to every command in the emails. Your kubeconfig contexts must have the same names as the clusters.
 
 ## Self-monitoring
@@ -314,6 +327,7 @@ When the platform itself breaks, Alertmanager emails you directly. These alerts 
 | `AIAgentAnalysisFailing` | 2 or more analyses failed within 2 days. It clears 12 hours after the last failure | The LLM answers the check, but real analyses fail |
 | `AIAgentMailFailing` | The agent gave up sending an email, after 3 attempts | An alert reached nobody |
 | `AIAgentQueueStuck` | Alerts have been waiting for analysis for 30 minutes without a break | Emails are delayed. The agent is overloaded or stuck |
+| `AIAgentClusterNameConflict` | For 10 minutes, one cluster has used different names for its metrics, its Kubernetes state or the agent, or two clusters have sent metrics under one name | The cluster name is set wrongly. The email names the setting and both names |
 
 The LLM check is one small request every 5 minutes that asks the model to call a tool. It catches an unreachable server, a wrong API key, a model name that no longer exists, and a model that cannot call tools. It runs in its own thread, waits while an analysis is running, and times out after 20 seconds, so it does not slow down alert analysis. Set `LLM_CHECK_INTERVAL=0` in `config/settings.env` to turn it off; `AIAgentLLMDown` then never fires.
 
@@ -329,7 +343,7 @@ A single failed analysis or one failed LLM check does not send an email. A resta
 | Pod restarts and logs `缺少設定` ("missing settings") | The listed values are empty in `config/settings.env` or in a Secret |
 | `FAIL LLM` with HTTP 401 | The API key is wrong. Update the Secret, then run `kubectl -n monitoring rollout restart deploy/ai-agent` |
 | `FAIL LLM` with HTTP 404 | `LLM_URL` is wrong. Do not include `/chat/completions` |
-| `FAIL Kubernetes state` | The collector is not running in that cluster, cannot reach VictoriaLogs, or its `CLUSTER_NAME` differs from the metrics label |
+| `FAIL Kubernetes state` | The collector is not running in that cluster or cannot reach VictoriaLogs. `cluster name mismatch` means its `CLUSTER_NAME` differs from the metrics label; the message gives both names |
 | `FAIL SMTP` | Use an app password, not the Gmail login password |
 | `FAIL SMTP` with `CERTIFICATE_VERIFY_FAILED` | The server uses a private certificate, or `SMTP_HOST` is not a name in the certificate. See [On-premises SMTP server](#on-premises-smtp-server) |
 | Alerts fire but no email arrives | Check the settings in step 2, then the agent log. `不需處理，不寄信` means the AI decided no action was needed |
@@ -392,6 +406,8 @@ git stash pop
 kubectl apply -k .
 kubectl apply -f alerting/
 ```
+
+From v0.1.16 or older: [renaming a cluster](#rename-a-cluster) without false alerts needs the new agent image and the new `alerting/` rules in the central cluster. Collectors in other clusters need no upgrade, and data stored by older versions is recognised.
 
 From v0.1.14 or older: the connection check moved into the image. `python /app/check_connections.py` works once the agent runs the new image, so run `kubectl apply -k .` first.
 
