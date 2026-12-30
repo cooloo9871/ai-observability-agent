@@ -2425,7 +2425,7 @@ $ kubectl -n default delete service svc-promgo --ignore-not-found
 
 - AI 可能判斷錯誤。信裡建議的每一個指令，執行前都要自己看過。
 - 刻意縮到 0 個副本的 workload 不會被當成問題。重要的服務請加一條 `absent(up{...})` 規則，做法見「選用 A.5」。
-- 去重紀錄存在記憶體裡，所以 ai-agent 只能跑一個副本，重啟後會清空。
+- 去重紀錄存在記憶體裡，所以 ai-agent 只能跑一個副本，重啟後會清空；還在觸發的告警要等 Alertmanager 下次重送才會再寄。
 - 一直沒修好的問題，大約每天會再通知一次。
 - ai-agent 停止期間，只會收到 `AIAgentDown` 的信。它恢復後，Alertmanager 會把還在觸發的告警重新送過去。
 - 平台自己的告警（`AIAgent*`）和 ai-agent 用同一個 SMTP 帳號。那個帳號不能用時，什麼信都收不到。
@@ -2771,6 +2771,7 @@ D.3 的告警不受前五項影響。它們由 Alertmanager 依 `alertname`、�
 | LLM 檢查間隔 | 300 秒，0 代表關閉 | 6.2 的 `LLM_CHECK_INTERVAL` |
 | 合併告警的等待時間 | 60 秒 | `BATCH_SECONDS`，在 6.2 的 `ai-agent-settings` 加一行 |
 | 巡檢同一個對象多久提出一次 | 86400 秒 | `PATROL_REPEAT_SECONDS`，同上 |
+| 信件時間的時區 | 台灣時間 | `TIMEZONE`，同上，見 [mail-time.md](mail-time.md) |
 | 沒修好的問題多久重送一次 | 24 小時 | 7.2 的 `repeat_interval` |
 | 恢復通知 | 關閉 | 只有 D.3 的告警可以開：7.2 `gmail` receiver 的 `send_resolved`。ai-agent 不處理恢復通知 |
 

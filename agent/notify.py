@@ -7,6 +7,7 @@ import ssl
 from email.message import EmailMessage
 
 import settings
+import tz
 from mask import mask
 
 READ_ONLY = re.compile(r"^\s*kubectl\s+(?:-n\s+\S+\s+|--namespace[= ]\S+\s+)?(get|describe|logs|wait|top|events|explain|version|api-resources|rollout\s+(status|history)|auth\s+can-i)\b")
@@ -89,17 +90,18 @@ def _solution(result, cluster=None):
 def render(title, context, result, sections, cluster=None):
     """回傳 (純文字, HTML)。result 為 None 代表 AI 分析失敗，改附上查到的原始資料。"""
     if result:
-        blocks = [(t, x) for t, x in sections if t in (PLACE, NOTE)]
+        blocks = [(t, tz.local(x)) for t, x in sections if t in (PLACE, NOTE)]   # AI 寫的欄位在 analyze 已經換算過
         blocks += [("問題", str(result.get("summary", ""))),
                   (f"原因（AI 信心：{result.get('confidence', '未提供')}）", str(result.get("root_cause", ""))),
                   ("解決方法", _solution(result, cluster)),
                   ("確認已修復", _with_context(str(result.get("verify") or ""), cluster))]   # 判斷依據只寫進 log
     else:
-        blocks = [("AI 分析失敗", "以下是系統查到的原始資料，請人工判斷。"), ("觸發的告警", context)]
-        blocks += [(t, x[:2500]) for t, x in sections]
+        blocks = [("AI 分析失敗", "以下是系統查到的原始資料，請人工判斷。"), ("觸發的告警", tz.local(context))]
+        blocks += [(t, tz.local(x)[:2500]) for t, x in sections]
     blocks = [(t, unify_terms(mask(x))) for t, x in blocks if x]
     title = unify_terms(mask(title))
-    text = title + "\n\n" + "\n\n".join(f"【{t}】\n{x}" for t, x in blocks)
+    zone = f"信中的時間都是{tz.label()}。"
+    text = title + "\n\n" + "\n\n".join(f"【{t}】\n{x}" for t, x in blocks) + "\n\n" + zone
     rows = ""
     for t, x in blocks:
         style = "white-space:pre-wrap;line-height:1.6;font-size:14px;color:#111827;"
@@ -109,7 +111,8 @@ def render(title, context, result, sections, cluster=None):
             style += "font-size:12px;color:#6b7280;"
         rows += (f'<h3 style="margin:18px 0 6px;font-size:15px;color:#1f2937">{html.escape(t)}</h3>'
                  f'<div style="{style}">{html.escape(x)}</div>')
-    page = f'<div style="max-width:760px;font-family:sans-serif"><h2 style="font-size:18px">{html.escape(title)}</h2>{rows}</div>'
+    page = (f'<div style="max-width:760px;font-family:sans-serif"><h2 style="font-size:18px">{html.escape(title)}</h2>{rows}'
+            f'<p style="margin:22px 0 0;font-size:12px;color:#6b7280">{html.escape(zone)}</p></div>')
     return text, page
 
 

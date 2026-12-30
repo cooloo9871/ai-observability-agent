@@ -358,6 +358,7 @@ A single failed analysis or one failed LLM check does not send an email. A resta
 | Ignore some namespaces | `EXCLUDE_NAMESPACES` in `config/settings.env`, for example `test-*,dev` |
 | Change or disable the patrol | `PATROL_INTERVAL`, in seconds. `0` disables it |
 | Change how long repeats are suppressed | `DEDUPE_SECONDS`, 4 hours by default |
+| Change the time zone of the emails | `TIMEZONE`, an IANA name, `Asia/Taipei` by default. See [Times in the emails](docs/deploy/mail-time.md) (Traditional Chinese) |
 | Change or disable the LLM check | `LLM_CHECK_INTERVAL`, in seconds, 300 by default. `0` disables it. See [Self-monitoring](#self-monitoring) |
 | Use another SMTP server | `SMTP_HOST` and `SMTP_PORT` (STARTTLS). Also update `smarthost` in `alerting/vmalertmanagerconfig.yaml`. For a private certificate, see [On-premises SMTP server](#on-premises-smtp-server) |
 | Tell the AI what is normal in your environment | `config/knowledge.md` |
@@ -407,6 +408,10 @@ kubectl apply -k .
 kubectl apply -f alerting/
 ```
 
+From v0.1.17 or older: every time in an email is now Taiwan time (`2026-12-29 11:58:36`) instead of UTC, and the last line of the email says so. Only the agent image changes: no setting, ConfigMap or rule needs an update, and collectors can stay on the old version. Set `TIMEZONE` only if you want another zone. Details are in [Times in the emails](docs/deploy/mail-time.md).
+
+Correction to the v0.1.17 release notes: after the agent restarts, alerts that were already reported and are still firing are **not** emailed again right away. Alertmanager has already delivered them and resends them only after `repeat_interval`, 24 hours by default, and the patrol skips anything that is alerting. Expect the next email for such a problem at the next resend.
+
 From v0.1.16 or older: errors that a program logs outside the message field (for example a database log wrapped in JSON) reach the AI only with the new agent image and the new `config/queries.toml`. `kubectl apply -k .` updates both. If you built the ConfigMap `ai-agent-config` by hand, build it again from the new `queries.toml` and `runbook.md`, and keep your own `knowledge.md`.
 
 From v0.1.16 or older: [renaming a cluster](#rename-a-cluster) without false alerts needs the new agent image and the new `alerting/` rules in the central cluster. Collectors in other clusters need no upgrade, and data stored by older versions is recognised.
@@ -442,8 +447,9 @@ Then restore your previous alerting from the backup made in step 8, if you had a
 ## Known limitations
 
 - The AI can be wrong. Review every suggested command before running it.
+- Times are converted to the email's time zone by code. A time that a program prints inside its own log message without a zone cannot be converted and is shown as logged; the time at the start of each log line is always converted.
 - Workloads deliberately scaled to 0 are not treated as a problem. Add an `absent(up{...})` rule for critical services.
-- Deduplication is kept in memory, so run only one replica. A restart clears it.
+- Deduplication is kept in memory, so run only one replica. A restart clears it, but alerts that were already reported are emailed again only when Alertmanager resends them (`repeat_interval`, 24 hours).
 - A problem that is not fixed is reported again about once a day.
 - While the agent is down, only the `AIAgentDown` email is sent. Alertmanager resends alerts that are still firing after it recovers.
 - The platform's own alerts (`AIAgent*`) use the same SMTP account as the agent. If that account stops working, no email arrives at all. See [Self-monitoring](#self-monitoring).
@@ -468,7 +474,7 @@ Then restore your previous alerting from the backup made in step 8, if you had a
 | `tests/` | Unit tests, faulty workloads and end-to-end scenarios |
 | `platform/` | kube-state-metrics and the recording rules for the dashboards, applied by the deployment guide |
 | `perses/dashboards/` | Perses dashboards: 2 log dashboards and 21 [community dashboards](perses/dashboards/README.md) (Apache-2.0) |
-| `docs/deploy/` | Deployment guide for the whole platform (Traditional Chinese) and the architecture diagram |
+| `docs/deploy/` | Deployment guide for the whole platform (Traditional Chinese), how times in the emails are converted, and the architecture diagram |
 
 ```bash
 python3 -m unittest discover -s tests

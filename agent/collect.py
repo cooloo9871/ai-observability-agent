@@ -5,6 +5,7 @@ import tomllib
 import clients
 import k8s
 import settings
+import tz
 from mask import secret_name
 
 SAFE = re.compile(r"^[\w.:/-]{1,253}$")
@@ -100,12 +101,18 @@ def target_of(labels):
     return "generic", v
 
 
+_EPOCH_METRIC = re.compile(r"(_created|_time|_timestamp)(_seconds)?$")   # 值是 Unix 時間的指標，例如 kube_pod_created、node_boot_time_seconds
+
+
 def fmt_metrics(rows, limit=20):
     drop = {"__name__", "cluster", "prometheus", "endpoint", "uid", "id", "name", "image"}
     out = []
     for labels, value in rows[:limit]:
         tag = ",".join(f"{k}={x}" for k, x in sorted(labels.items()) if k not in drop)
-        out.append(f"{{{tag}}} {value:.6g}")
+        when = ""
+        if _EPOCH_METRIC.search(labels.get("__name__", "")) and 946684800 <= value < 4102444800:   # 2000 到 2100 年
+            when = f"（{tz.at(value)}）"     # 6 位有效數字只準到小時，LLM 也不該自己換算
+        out.append(f"{{{tag}}} {value:.6g}{when}")
     if len(rows) > limit:
         out.append(f"…另有 {len(rows) - limit} 筆")
     return "\n".join(out) or "（無資料）"

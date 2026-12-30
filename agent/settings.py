@@ -51,3 +51,4 @@ QUERIES_FILE = os.environ.get("QUERIES_FILE", "/config/queries.toml")
 KNOWLEDGE_FILE = os.environ.get("KNOWLEDGE_FILE", "/config/knowledge.md")
 RUNBOOK_FILE = os.environ.get("RUNBOOK_FILE", "/config/runbook.md")
 PORT = _int("PORT", 8080)
+TIMEZONE = os.environ.get("TIMEZONE", "").strip() or "Asia/Taipei"   # 信件裡所有時間使用的時區（IANA 名稱）
